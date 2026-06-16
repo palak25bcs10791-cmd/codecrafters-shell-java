@@ -6,8 +6,6 @@ import java.util.Scanner;
 public class Main {
 
     private static final String[] BUILTINS = {"echo", "exit", "type", "pwd", "cd"};
-
-    // ✅ NEW: Track current working directory — pwd reads this, cd updates this
     private static String currentDir = System.getProperty("user.dir");
 
     public static void main(String[] args) throws Exception {
@@ -41,9 +39,41 @@ public class Main {
                 continue;
             }
 
-            // ✅ NEW: pwd - just print current directory
             if (command.equals("pwd")) {
                 System.out.println(currentDir);
+                continue;
+            }
+
+            // ✅ NEW: cd — handles absolute, relative, and ~ all at once
+            if (command.equals("cd")) {
+                String target = rest.trim();
+
+                // Case 1: cd ~ or just cd → go to home directory
+                if (target.equals("~") || target.isEmpty()) {
+                    String home = System.getenv("HOME");
+                    if (home == null) home = System.getProperty("user.home");
+                    currentDir = home;
+                    continue;
+                }
+
+                // Case 2: cd ~/something → expand ~ to home
+                if (target.startsWith("~/")) {
+                    String home = System.getenv("HOME");
+                    if (home == null) home = System.getProperty("user.home");
+                    target = home + target.substring(1); // replace ~ with home path
+                }
+
+                // Case 3: Absolute path starts with /
+                // Case 4: Relative path — resolve against currentDir
+                File dir = target.startsWith("/")
+                        ? new File(target)
+                        : new File(currentDir, target);
+
+                if (dir.exists() && dir.isDirectory()) {
+                    currentDir = dir.getCanonicalPath(); // resolves ../ and ./ cleanly
+                } else {
+                    System.err.println("cd: " + rest.trim() + ": No such file or directory");
+                }
                 continue;
             }
 
