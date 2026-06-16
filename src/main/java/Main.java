@@ -5,24 +5,32 @@ public class Main {
         Scanner scanner = new Scanner(System.in);
 
         while (true) {
-            // Step 1: Print the prompt
+            // Print prompt
             System.out.print("$ ");
             System.out.flush();
 
-            // Step 2: If no more input (tester closed the program), stop
+            // Stop if no more input
             if (!scanner.hasNextLine()) {
                 break;
             }
 
-            // Step 3: Read what the user typed
             String input = scanner.nextLine().trim();
 
-            // Step 4: If they typed something, print the error
+            // ✅ NEW: Handle exit command
+            if (input.equals("exit") || input.startsWith("exit ")) {
+                // Parse exit code if provided (e.g., "exit 0" or "exit 1")
+                String[] parts = input.split(" ");
+                int exitCode = 0;
+                if (parts.length > 1) {
+                    exitCode = Integer.parseInt(parts[1]);
+                }
+                System.exit(exitCode);
+            }
+
+            // Handle invalid commands
             if (!input.isEmpty()) {
                 System.err.println(input + ": command not found");
             }
-
-            // Step 5: Loop back to Step 1 automatically
         }
     }
 }
