@@ -3,7 +3,7 @@ import java.util.Scanner;
 
 public class Main {
 
-    // All known builtin commands
+    // All builtin commands our shell knows about
     private static final String[] BUILTINS = {"echo", "exit", "type", "pwd", "cd"};
 
     public static void main(String[] args) throws Exception {
@@ -19,53 +19,60 @@ public class Main {
 
             String input = scanner.nextLine().trim();
 
+            if (input.isEmpty()) {
+                continue;
+            }
+
+            // Split into command + rest
+            String[] parts = input.split("\\s+", 2);
+            String command = parts[0];
+            String rest = parts.length > 1 ? parts[1] : "";
+
             // Handle exit
-            if (input.equals("exit") || input.startsWith("exit ")) {
-                String[] parts = input.split(" ");
-                int exitCode = 0;
-                if (parts.length > 1) {
-                    exitCode = Integer.parseInt(parts[1]);
-                }
-                System.exit(exitCode);
+            if (command.equals("exit")) {
+                int code = rest.isEmpty() ? 0 : Integer.parseInt(rest.trim());
+                System.exit(code);
             }
 
             // Handle echo
-            if (input.startsWith("echo ")) {
-                System.out.println(input.substring(5));
-                continue;
-            }
-            if (input.equals("echo")) {
-                System.out.println();
+            if (command.equals("echo")) {
+                System.out.println(rest);
                 continue;
             }
 
-            // ✅ NEW: Handle type
-            if (input.startsWith("type ")) {
-                String commandToCheck = input.substring(5).trim();
-                handleType(commandToCheck);
+            // ✅ Handle type
+            if (command.equals("type")) {
+                handleType(rest.trim());
                 continue;
             }
 
             // Unknown command
-            if (!input.isEmpty()) {
-                System.err.println(input + ": command not found");
-            }
+            System.err.println(command + ": command not found");
         }
     }
 
-    // ✅ NEW: type helper method
-    private static void handleType(String command) {
-        // Step 1: Check if it's a builtin
-        for (String builtin : BUILTINS) {
-            if (builtin.equals(command)) {
-                System.out.println(command + " is a shell builtin");
+    private static void handleType(String cmd) {
+        // Check builtins first
+        for (String b : BUILTINS) {
+            if (b.equals(cmd)) {
+                System.out.println(cmd + " is a shell builtin");
                 return;
             }
         }
 
-        // Step 2: Search for it in PATH directories
+        // Search PATH
         String pathEnv = System.getenv("PATH");
         if (pathEnv != null) {
             for (String dir : pathEnv.split(":")) {
-                File file = new File(dir, command);
-                if
+                File file = new File(dir, cmd);
+                if (file.exists() && file.canExecute()) {
+                    System.out.println(cmd + " is " + file.getAbsolutePath());
+                    return;
+                }
+            }
+        }
+
+        // Not found
+        System.out.println(cmd + ": not found");
+    }
+}
