@@ -20,22 +20,26 @@ public class Main {
             String input = scanner.nextLine().trim();
             if (input.isEmpty()) continue;
 
-            String[] parts = input.split("\\s+", 2);
-            String command = parts[0];
-            String rest = parts.length > 1 ? parts[1] : "";
+            // ✅ NEW: Use proper parser instead of simple split
+            List<String> tokens = parseInput(input);
+            if (tokens.isEmpty()) continue;
+
+            String command = tokens.get(0);
+            List<String> cmdArgs = tokens.subList(1, tokens.size());
 
             if (command.equals("exit")) {
-                int code = rest.isEmpty() ? 0 : Integer.parseInt(rest.trim());
+                int code = cmdArgs.isEmpty() ? 0 : Integer.parseInt(cmdArgs.get(0));
                 System.exit(code);
             }
 
             if (command.equals("echo")) {
-                System.out.println(rest);
+                // Join parsed args with single space
+                System.out.println(String.join(" ", cmdArgs));
                 continue;
             }
 
             if (command.equals("type")) {
-                handleType(rest.trim());
+                if (!cmdArgs.isEmpty()) handleType(cmdArgs.get(0));
                 continue;
             }
 
@@ -44,11 +48,9 @@ public class Main {
                 continue;
             }
 
-            // ✅ NEW: cd — handles absolute, relative, and ~ all at once
             if (command.equals("cd")) {
-                String target = rest.trim();
+                String target = cmdArgs.isEmpty() ? "~" : cmdArgs.get(0);
 
-                // Case 1: cd ~ or just cd → go to home directory
                 if (target.equals("~") || target.isEmpty()) {
                     String home = System.getenv("HOME");
                     if (home == null) home = System.getProperty("user.home");
@@ -56,37 +58,30 @@ public class Main {
                     continue;
                 }
 
-                // Case 2: cd ~/something → expand ~ to home
                 if (target.startsWith("~/")) {
                     String home = System.getenv("HOME");
                     if (home == null) home = System.getProperty("user.home");
-                    target = home + target.substring(1); // replace ~ with home path
+                    target = home + target.substring(1);
                 }
 
-                // Case 3: Absolute path starts with /
-                // Case 4: Relative path — resolve against currentDir
                 File dir = target.startsWith("/")
                         ? new File(target)
                         : new File(currentDir, target);
 
                 if (dir.exists() && dir.isDirectory()) {
-                    currentDir = dir.getCanonicalPath(); // resolves ../ and ./ cleanly
+                    currentDir = dir.getCanonicalPath();
                 } else {
-                    System.err.println("cd: " + rest.trim() + ": No such file or directory");
+                    System.err.println("cd: " + cmdArgs.get(0) + ": No such file or directory");
                 }
                 continue;
             }
 
-            // Run external program
+            // External program — arguments are already properly parsed!
             File executable = findInPath(command);
             if (executable != null) {
                 List<String> cmdList = new ArrayList<>();
                 cmdList.add(command);
-                if (!rest.isEmpty()) {
-                    for (String arg : rest.trim().split("\\s+")) {
-                        if (!arg.isEmpty()) cmdList.add(arg);
-                    }
-                }
+                cmdList.addAll(cmdArgs); // ✅ properly unquoted args
                 ProcessBuilder pb = new ProcessBuilder(cmdList);
                 pb.redirectOutput(ProcessBuilder.Redirect.INHERIT);
                 pb.redirectError(ProcessBuilder.Redirect.INHERIT);
@@ -98,6 +93,48 @@ public class Main {
 
             System.err.println(command + ": command not found");
         }
+    }
+
+    // ✅ THE NEW PARSER — reads character by character
+    private static List<String> parseInput(String input) {
+        List<String> tokens = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        int i = 0;
+
+        while (i < input.length()) {
+            char c = input.charAt(i);
+
+            if (c == '\'') {
+                // ✅ Single quote: read everything literally until closing '
+                i++; // skip opening quote
+                while (i < input.length() && input.charAt(i) != '\'') {
+                    current.append(input.charAt(i));
+                    i++;
+                }
+                if (i < input.length()) i++; // skip closing quote
+                // Note: we do NOT add to tokens yet — adjacent strings concatenate!
+
+            } else if (c == ' ' || c == '\t') {
+                // Whitespace OUTSIDE quotes = argument separator
+                if (current.length() > 0) {
+                    tokens.add(current.toString());
+                    current = new StringBuilder();
+                }
+                i++;
+
+            } else {
+                // Normal character — just add it
+                current.append(c);
+                i++;
+            }
+        }
+
+        // Add the last token if any
+        if (current.length() > 0) {
+            tokens.add(current.toString());
+        }
+
+        return tokens;
     }
 
     private static void handleType(String cmd) {
