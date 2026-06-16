@@ -14,65 +14,54 @@ public class Main {
             System.out.print("$ ");
             System.out.flush();
 
-            if (!scanner.hasNextLine()) {
-                break;
-            }
+            if (!scanner.hasNextLine()) break;
 
             String input = scanner.nextLine().trim();
-
-            if (input.isEmpty()) {
-                continue;
-            }
+            if (input.isEmpty()) continue;
 
             String[] parts = input.split("\\s+", 2);
             String command = parts[0];
             String rest = parts.length > 1 ? parts[1] : "";
 
-            // Handle exit
             if (command.equals("exit")) {
                 int code = rest.isEmpty() ? 0 : Integer.parseInt(rest.trim());
                 System.exit(code);
             }
 
-            // Handle echo
             if (command.equals("echo")) {
                 System.out.println(rest);
                 continue;
             }
 
-            // Handle type
             if (command.equals("type")) {
                 handleType(rest.trim());
                 continue;
             }
 
-            // ✅ Run external program
+            // Check if it exists in PATH
             File executable = findInPath(command);
             if (executable != null) {
                 List<String> cmdList = new ArrayList<>();
-                cmdList.add(executable.getAbsolutePath());
 
-                // Add arguments one by one
+                // ✅ THE FIX: Use "command" name NOT full path
+                // So argv[0] = "custom_exe_6125" not "/tmp/rat/custom_exe_6125"
+                cmdList.add(command);
+
                 if (!rest.isEmpty()) {
                     for (String arg : rest.trim().split("\\s+")) {
-                        if (!arg.isEmpty()) {
-                            cmdList.add(arg);
-                        }
+                        if (!arg.isEmpty()) cmdList.add(arg);
                     }
                 }
 
                 ProcessBuilder pb = new ProcessBuilder(cmdList);
-                // ✅ KEY FIX: Only inherit stdout + stderr, NOT stdin
                 pb.redirectOutput(ProcessBuilder.Redirect.INHERIT);
                 pb.redirectError(ProcessBuilder.Redirect.INHERIT);
-
                 Process process = pb.start();
-                process.getOutputStream().close(); // Close subprocess stdin
+                process.getOutputStream().close();
                 process.waitFor();
                 continue;
             }
 
-            // Command not found
             System.err.println(command + ": command not found");
         }
     }
@@ -94,13 +83,3 @@ public class Main {
 
     private static File findInPath(String command) {
         String pathEnv = System.getenv("PATH");
-        if (pathEnv == null) return null;
-        for (String dir : pathEnv.split(":")) {
-            File file = new File(dir, command);
-            if (file.exists() && file.canExecute()) {
-                return file;
-            }
-        }
-        return null;
-    }
-}
