@@ -1,109 +1,97 @@
 import java.io.File;
-import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Scanner;
 
 public class Main {
-    public static void main(String[] args) {
+
+    private static final String[] BUILTINS = {"echo", "exit", "type", "pwd", "cd"};
+
+    // ✅ NEW: Track current working directory — pwd reads this, cd updates this
+    private static String currentDir = System.getProperty("user.dir");
+
+    public static void main(String[] args) throws Exception {
         Scanner scanner = new Scanner(System.in);
 
         while (true) {
             System.out.print("$ ");
-            if (!scanner.hasNextLine()) {
-                break;
-            }
-            
+            System.out.flush();
+
+            if (!scanner.hasNextLine()) break;
+
             String input = scanner.nextLine().trim();
-            if (input.isEmpty()) {
+            if (input.isEmpty()) continue;
+
+            String[] parts = input.split("\\s+", 2);
+            String command = parts[0];
+            String rest = parts.length > 1 ? parts[1] : "";
+
+            if (command.equals("exit")) {
+                int code = rest.isEmpty() ? 0 : Integer.parseInt(rest.trim());
+                System.exit(code);
+            }
+
+            if (command.equals("echo")) {
+                System.out.println(rest);
                 continue;
             }
 
-            // Split the input into command and arguments
-            String[] tokens = input.split("\\s+");
-            String command = tokens[0];
-
-            // 1. Handle Builtin Commands
-            if (command.equals("exit")) {
-                break;
-            } else if (command.equals("echo")) {
-                handleEcho(tokens);
-            } else if (command.equals("type")) {
-                handleType(tokens);
-            } 
-            // 2. Handle External Programs
-            else {
-                handleExternalCommand(tokens);
+            if (command.equals("type")) {
+                handleType(rest.trim());
+                continue;
             }
-        }
-        scanner.close();
-    }
 
-    /**
-     * Reuses the PATH resolution logic to find and execute external programs.
-     */
-    private static void handleExternalCommand(String[] tokens) {
-        String command = tokens[0];
-        String executablePath = getPath(command);
+            // ✅ NEW: pwd - just print current directory
+            if (command.equals("pwd")) {
+                System.out.println(currentDir);
+                continue;
+            }
 
-        if (executablePath != null) {
-            try {
-                // ProcessBuilder takes the command and all its arguments as an array/list
-                ProcessBuilder pb = new ProcessBuilder(tokens);
-                
-                // Crucial: Inherit standard input, output, and error streams 
-                // so the program's output prints directly to your shell.
-                pb.inheritIO(); 
-                
+            // Run external program
+            File executable = findInPath(command);
+            if (executable != null) {
+                List<String> cmdList = new ArrayList<>();
+                cmdList.add(command);
+                if (!rest.isEmpty()) {
+                    for (String arg : rest.trim().split("\\s+")) {
+                        if (!arg.isEmpty()) cmdList.add(arg);
+                    }
+                }
+                ProcessBuilder pb = new ProcessBuilder(cmdList);
+                pb.redirectOutput(ProcessBuilder.Redirect.INHERIT);
+                pb.redirectError(ProcessBuilder.Redirect.INHERIT);
                 Process process = pb.start();
-                process.waitFor(); // Wait for the external program to finish executing
-            } catch (IOException | InterruptedException e) {
-                System.out.println(command + ": command not found");
+                process.getOutputStream().close();
+                process.waitFor();
+                continue;
             }
-        } else {
-            System.out.println(command + ": command not found");
+
+            System.err.println(command + ": command not found");
         }
     }
 
-    /**
-     * Helper to check if a command is an executable within the system PATH.
-     */
-    private static String getPath(String command) {
-        String pathEnv = System.getenv("PATH");
-        if (pathEnv == null) {
-            return null;
-        }
-
-        // Split PATH using the OS-specific path separator (':' on Linux/macOS, ';' on Windows)
-        String[] directories = pathEnv.split(File.pathSeparator);
-        for (String dir : directories) {
-            File file = new File(dir, command);
-            if (file.exists() && file.canExecute()) {
-                return file.getAbsolutePath();
+    private static void handleType(String cmd) {
+        for (String b : BUILTINS) {
+            if (b.equals(cmd)) {
+                System.out.println(cmd + " is a shell builtin");
+                return;
             }
+        }
+        File file = findInPath(cmd);
+        if (file != null) {
+            System.out.println(cmd + " is " + file.getAbsolutePath());
+            return;
+        }
+        System.out.println(cmd + ": not found");
+    }
+
+    private static File findInPath(String command) {
+        String pathEnv = System.getenv("PATH");
+        if (pathEnv == null) return null;
+        for (String dir : pathEnv.split(":")) {
+            File file = new File(dir, command);
+            if (file.exists() && file.canExecute()) return file;
         }
         return null;
-    }
-
-    private static void handleEcho(String[] tokens) {
-        StringBuilder sb = new StringBuilder();
-        for (int i = 1; i < tokens.length; i++) {
-            sb.append(tokens[i]).append(" ");
-        }
-        System.out.println(sb.toString().trim());
-    }
-
-    private static void handleType(String[] tokens) {
-        if (tokens.length < 2) return;
-        String target = tokens[1];
-
-        if (target.equals("exit") || target.equals("echo") || target.equals("type")) {
-            System.out.println(target + " is a shell builtin");
-        } else {
-            String path = getPath(target);
-            if (path != null) {
-                System.out.println(target + " is " + path);
-            } else {
-                System.out.println(target + ": not found");
-            }
-        }
     }
 }
