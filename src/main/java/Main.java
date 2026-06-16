@@ -100,7 +100,17 @@ public class Main {
         while (i < input.length()) {
             char c = input.charAt(i);
 
-            if (c == '\'') {
+            if (c == '\\') {
+                // ✅ NEW: Backslash outside quotes
+                // Skip the \ and add the NEXT character literally
+                i++;
+                if (i < input.length()) {
+                    current.append(input.charAt(i)); // literal — no special meaning
+                    i++;
+                }
+
+            } else if (c == '\'') {
+                // Single quote: everything literal until next '
                 i++;
                 while (i < input.length() && input.charAt(i) != '\'') {
                     current.append(input.charAt(i));
@@ -109,7 +119,7 @@ public class Main {
                 if (i < input.length()) i++;
 
             } else if (c == '"') {
-                // ✅ Double quotes
+                // Double quote: everything literal until next "
                 i++;
                 while (i < input.length() && input.charAt(i) != '"') {
                     current.append(input.charAt(i));
@@ -118,6 +128,7 @@ public class Main {
                 if (i < input.length()) i++;
 
             } else if (c == ' ' || c == '\t') {
+                // Unescaped whitespace = argument separator
                 if (current.length() > 0) {
                     tokens.add(current.toString());
                     current = new StringBuilder();
