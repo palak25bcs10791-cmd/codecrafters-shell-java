@@ -1,6 +1,11 @@
+import java.io.File;
 import java.util.Scanner;
 
 public class Main {
+
+    // All known builtin commands
+    private static final String[] BUILTINS = {"echo", "exit", "type", "pwd", "cd"};
+
     public static void main(String[] args) throws Exception {
         Scanner scanner = new Scanner(System.in);
 
@@ -24,23 +29,43 @@ public class Main {
                 System.exit(exitCode);
             }
 
-            // ✅ NEW: Handle echo
+            // Handle echo
             if (input.startsWith("echo ")) {
-                // Take everything after "echo " (5 characters)
-                String message = input.substring(5);
-                System.out.println(message);
+                System.out.println(input.substring(5));
                 continue;
             }
             if (input.equals("echo")) {
-                // echo with no arguments just prints a blank line
                 System.out.println();
                 continue;
             }
 
-            // Handle invalid commands
+            // ✅ NEW: Handle type
+            if (input.startsWith("type ")) {
+                String commandToCheck = input.substring(5).trim();
+                handleType(commandToCheck);
+                continue;
+            }
+
+            // Unknown command
             if (!input.isEmpty()) {
                 System.err.println(input + ": command not found");
             }
         }
     }
-}
+
+    // ✅ NEW: type helper method
+    private static void handleType(String command) {
+        // Step 1: Check if it's a builtin
+        for (String builtin : BUILTINS) {
+            if (builtin.equals(command)) {
+                System.out.println(command + " is a shell builtin");
+                return;
+            }
+        }
+
+        // Step 2: Search for it in PATH directories
+        String pathEnv = System.getenv("PATH");
+        if (pathEnv != null) {
+            for (String dir : pathEnv.split(":")) {
+                File file = new File(dir, command);
+                if
