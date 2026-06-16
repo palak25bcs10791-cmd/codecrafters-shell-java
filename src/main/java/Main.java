@@ -24,7 +24,6 @@ public class Main {
                 continue;
             }
 
-            // Split into: command | rest-of-arguments
             String[] parts = input.split("\\s+", 2);
             String command = parts[0];
             String rest = parts.length > 1 ? parts[1] : "";
@@ -47,26 +46,33 @@ public class Main {
                 continue;
             }
 
-            // ✅ NEW: Try to find and run as external program
+            // ✅ Run external program
             File executable = findInPath(command);
             if (executable != null) {
-                // Build full command: [program_path, arg1, arg2, ...]
                 List<String> cmdList = new ArrayList<>();
                 cmdList.add(executable.getAbsolutePath());
+
+                // Add arguments one by one
                 if (!rest.isEmpty()) {
-                    for (String arg : rest.split("\\s+")) {
-                        cmdList.add(arg);
+                    for (String arg : rest.trim().split("\\s+")) {
+                        if (!arg.isEmpty()) {
+                            cmdList.add(arg);
+                        }
                     }
                 }
 
                 ProcessBuilder pb = new ProcessBuilder(cmdList);
-                pb.inheritIO(); // ← Makes program's output appear in our shell
+                // ✅ KEY FIX: Only inherit stdout + stderr, NOT stdin
+                pb.redirectOutput(ProcessBuilder.Redirect.INHERIT);
+                pb.redirectError(ProcessBuilder.Redirect.INHERIT);
+
                 Process process = pb.start();
-                process.waitFor(); // ← Wait for program to finish
+                process.getOutputStream().close(); // Close subprocess stdin
+                process.waitFor();
                 continue;
             }
 
-            // Nothing worked — command not found
+            // Command not found
             System.err.println(command + ": command not found");
         }
     }
@@ -86,7 +92,6 @@ public class Main {
         System.out.println(cmd + ": not found");
     }
 
-    // ✅ NEW: Searches PATH for an executable, returns File if found or null
     private static File findInPath(String command) {
         String pathEnv = System.getenv("PATH");
         if (pathEnv == null) return null;
