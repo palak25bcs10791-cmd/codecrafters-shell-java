@@ -101,11 +101,10 @@ public class Main {
             char c = input.charAt(i);
 
             if (c == '\\') {
-                // ✅ NEW: Backslash outside quotes
-                // Skip the \ and add the NEXT character literally
+                // Backslash OUTSIDE quotes: always escapes next character
                 i++;
                 if (i < input.length()) {
-                    current.append(input.charAt(i)); // literal — no special meaning
+                    current.append(input.charAt(i));
                     i++;
                 }
 
@@ -119,16 +118,29 @@ public class Main {
                 if (i < input.length()) i++;
 
             } else if (c == '"') {
-                // Double quote: everything literal until next "
+                // ✅ UPDATED: Double quote with smart backslash handling
                 i++;
                 while (i < input.length() && input.charAt(i) != '"') {
-                    current.append(input.charAt(i));
-                    i++;
+                    if (input.charAt(i) == '\\' && i + 1 < input.length()) {
+                        char next = input.charAt(i + 1);
+                        if (next == '"' || next == '\\' || next == '$' || next == '`') {
+                            // ✅ These are valid escapes inside double quotes
+                            // Consume the \ and add the next char literally
+                            current.append(next);
+                            i += 2;
+                        } else {
+                            // ✅ Any other \X inside double quotes → keep the \ literally
+                            current.append('\\');
+                            i++;
+                        }
+                    } else {
+                        current.append(input.charAt(i));
+                        i++;
+                    }
                 }
-                if (i < input.length()) i++;
+                if (i < input.length()) i++; // skip closing "
 
             } else if (c == ' ' || c == '\t') {
-                // Unescaped whitespace = argument separator
                 if (current.length() > 0) {
                     tokens.add(current.toString());
                     current = new StringBuilder();
