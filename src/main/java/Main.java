@@ -5,26 +5,36 @@ public class Main {
         Scanner scanner = new Scanner(System.in);
 
         while (true) {
-            // Print prompt
             System.out.print("$ ");
             System.out.flush();
 
-            // Stop if no more input
             if (!scanner.hasNextLine()) {
                 break;
             }
 
             String input = scanner.nextLine().trim();
 
-            // ✅ NEW: Handle exit command
+            // Handle exit
             if (input.equals("exit") || input.startsWith("exit ")) {
-                // Parse exit code if provided (e.g., "exit 0" or "exit 1")
                 String[] parts = input.split(" ");
                 int exitCode = 0;
                 if (parts.length > 1) {
                     exitCode = Integer.parseInt(parts[1]);
                 }
                 System.exit(exitCode);
+            }
+
+            // ✅ NEW: Handle echo
+            if (input.startsWith("echo ")) {
+                // Take everything after "echo " (5 characters)
+                String message = input.substring(5);
+                System.out.println(message);
+                continue;
+            }
+            if (input.equals("echo")) {
+                // echo with no arguments just prints a blank line
+                System.out.println();
+                continue;
             }
 
             // Handle invalid commands
