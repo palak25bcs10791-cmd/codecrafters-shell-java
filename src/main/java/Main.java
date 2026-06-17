@@ -7,7 +7,8 @@ import java.util.Scanner;
 
 public class Main {
 
-    private static final String[] BUILTINS = {"echo", "exit", "type", "pwd", "cd"};
+    // ✅ "jobs" added to builtins list
+    private static final String[] BUILTINS = {"echo", "exit", "type", "pwd", "cd", "jobs"};
     private static String currentDir = System.getProperty("user.dir");
 
     public static void main(String[] args) throws Exception {
@@ -27,28 +28,21 @@ public class Main {
 
             String command = tokens.get(0);
             List<String> cmdArgs = new ArrayList<>();
-
-            // ✅ NEW: Redirect tracking
             String stdoutFile = null;
             String stderrFile = null;
             boolean stdoutAppend = false;
             boolean stderrAppend = false;
 
-            // ✅ NEW: Extract redirect operators from token list
             for (int i = 1; i < tokens.size(); i++) {
                 String tok = tokens.get(i);
                 if ((tok.equals(">") || tok.equals("1>")) && i + 1 < tokens.size()) {
-                    stdoutFile = tokens.get(++i);
-                    stdoutAppend = false;
+                    stdoutFile = tokens.get(++i); stdoutAppend = false;
                 } else if (tok.equals("2>") && i + 1 < tokens.size()) {
-                    stderrFile = tokens.get(++i);
-                    stderrAppend = false;
+                    stderrFile = tokens.get(++i); stderrAppend = false;
                 } else if ((tok.equals(">>") || tok.equals("1>>")) && i + 1 < tokens.size()) {
-                    stdoutFile = tokens.get(++i);
-                    stdoutAppend = true;
+                    stdoutFile = tokens.get(++i); stdoutAppend = true;
                 } else if (tok.equals("2>>") && i + 1 < tokens.size()) {
-                    stderrFile = tokens.get(++i);
-                    stderrAppend = true;
+                    stderrFile = tokens.get(++i); stderrAppend = true;
                 } else {
                     cmdArgs.add(tok);
                 }
@@ -59,9 +53,9 @@ public class Main {
                 System.exit(code);
             }
 
-            // ✅ BUILTIN commands — redirect System.out/err temporarily
             boolean isBuiltin = command.equals("echo") || command.equals("type")
-                    || command.equals("pwd") || command.equals("cd");
+                    || command.equals("pwd") || command.equals("cd")
+                    || command.equals("jobs");
 
             if (isBuiltin) {
                 PrintStream savedOut = System.out;
@@ -109,10 +103,13 @@ public class Main {
                                 System.err.println("cd: " + cmdArgs.get(0) + ": No such file or directory");
                             }
                         }
+
+                    } else if (command.equals("jobs")) {
+                        // ✅ NEW: Empty for now — no output when no jobs running
+                        // Will be filled in later stages
                     }
 
                 } finally {
-                    // Always restore System.out and System.err
                     System.setOut(savedOut);
                     System.setErr(savedErr);
                     if (newOut != null) { newOut.flush(); newOut.close(); }
@@ -121,7 +118,6 @@ public class Main {
                 continue;
             }
 
-            // ✅ EXTERNAL programs — use ProcessBuilder redirect
             File executable = findInPath(command);
             if (executable != null) {
                 List<String> cmdList = new ArrayList<>();
@@ -130,7 +126,6 @@ public class Main {
 
                 ProcessBuilder pb = new ProcessBuilder(cmdList);
 
-                // stdout
                 if (stdoutFile != null) {
                     File f = new File(stdoutFile);
                     pb.redirectOutput(stdoutAppend
@@ -140,7 +135,6 @@ public class Main {
                     pb.redirectOutput(ProcessBuilder.Redirect.INHERIT);
                 }
 
-                // stderr
                 if (stderrFile != null) {
                     File f = new File(stderrFile);
                     pb.redirectError(stderrAppend
@@ -167,18 +161,13 @@ public class Main {
 
         while (i < input.length()) {
             char c = input.charAt(i);
-
             if (c == '\\') {
                 i++;
                 if (i < input.length()) { current.append(input.charAt(i)); i++; }
-
             } else if (c == '\'') {
                 i++;
-                while (i < input.length() && input.charAt(i) != '\'') {
-                    current.append(input.charAt(i++));
-                }
+                while (i < input.length() && input.charAt(i) != '\'') current.append(input.charAt(i++));
                 if (i < input.length()) i++;
-
             } else if (c == '"') {
                 i++;
                 while (i < input.length() && input.charAt(i) != '"') {
@@ -186,25 +175,14 @@ public class Main {
                         char next = input.charAt(i + 1);
                         if (next == '"' || next == '\\' || next == '$' || next == '`') {
                             current.append(next); i += 2;
-                        } else {
-                            current.append('\\'); i++;
-                        }
-                    } else {
-                        current.append(input.charAt(i++));
-                    }
+                        } else { current.append('\\'); i++; }
+                    } else { current.append(input.charAt(i++)); }
                 }
                 if (i < input.length()) i++;
-
             } else if (c == ' ' || c == '\t') {
-                if (current.length() > 0) {
-                    tokens.add(current.toString());
-                    current = new StringBuilder();
-                }
+                if (current.length() > 0) { tokens.add(current.toString()); current = new StringBuilder(); }
                 i++;
-
-            } else {
-                current.append(c); i++;
-            }
+            } else { current.append(c); i++; }
         }
 
         if (current.length() > 0) tokens.add(current.toString());
@@ -213,16 +191,10 @@ public class Main {
 
     private static void handleType(String cmd) {
         for (String b : BUILTINS) {
-            if (b.equals(cmd)) {
-                System.out.println(cmd + " is a shell builtin");
-                return;
-            }
+            if (b.equals(cmd)) { System.out.println(cmd + " is a shell builtin"); return; }
         }
         File file = findInPath(cmd);
-        if (file != null) {
-            System.out.println(cmd + " is " + file.getAbsolutePath());
-            return;
-        }
+        if (file != null) { System.out.println(cmd + " is " + file.getAbsolutePath()); return; }
         System.out.println(cmd + ": not found");
     }
 
