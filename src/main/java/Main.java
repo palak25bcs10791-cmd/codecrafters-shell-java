@@ -11,11 +11,10 @@ public class Main {
     private static final String[] BUILTINS = {"echo", "exit", "type", "pwd", "cd", "jobs"};
     private static String currentDir = System.getProperty("user.dir");
 
-    // ✅ NEW: Job data structure
     static class Job {
         int number;
         Process process;
-        String command; // command as originally typed
+        String command;
 
         Job(int number, Process process, String command) {
             this.number = number;
@@ -42,11 +41,11 @@ public class Main {
             List<String> tokens = parseInput(input);
             if (tokens.isEmpty()) continue;
 
-            // ✅ NEW: Detect background execution — & must be the last token
+            // Detect background &
             boolean runInBackground = false;
             if (tokens.get(tokens.size() - 1).equals("&")) {
                 runInBackground = true;
-                tokens.remove(tokens.size() - 1); // remove the &
+                tokens.remove(tokens.size() - 1);
                 if (tokens.isEmpty()) continue;
             }
 
@@ -129,18 +128,8 @@ public class Main {
                         }
 
                     } else if (command.equals("jobs")) {
-                        // ✅ List all tracked jobs
-                        // Running jobs stay; Done jobs are shown and removed (reaping)
-                        Iterator<Job> it = jobList.iterator();
-                        while (it.hasNext()) {
-                            Job job = it.next();
-                            if (job.process.isAlive()) {
-                                System.out.println("[" + job.number + "] Running    " + job.command);
-                            } else {
-                                System.out.println("[" + job.number + "]+ Done    " + job.command);
-                                it.remove(); // reap it
-                            }
-                        }
+                        // ✅ FIXED FORMAT: [N]+  Running                 cmd &
+                        printJobs();
                     }
 
                 } finally {
@@ -183,17 +172,12 @@ public class Main {
                 process.getOutputStream().close();
 
                 if (runInBackground) {
-                    // ✅ NEW: Background — don't wait, print [N] PID, store job
                     int jobNum = nextJobNumber++;
                     long pid = process.pid();
-
-                    // Store original command string for jobs display
                     String jobCmd = command + (cmdArgs.isEmpty() ? "" : " " + String.join(" ", cmdArgs));
-
                     System.out.println("[" + jobNum + "] " + pid);
                     jobList.add(new Job(jobNum, process, jobCmd));
                 } else {
-                    // Foreground — wait for process to finish
                     process.waitFor();
                 }
                 continue;
@@ -201,6 +185,36 @@ public class Main {
 
             System.err.println(command + ": command not found");
         }
+    }
+
+    // ✅ FIXED: Exact jobs output format
+    private static void printJobs() {
+        int size = jobList.size();
+        List<Job> toRemove = new ArrayList<>();
+
+        for (int i = 0; i < size; i++) {
+            Job job = jobList.get(i);
+
+            // Determine marker: last job = +, second last = -, others = space
+            String marker;
+            if (i == size - 1)      marker = "+";
+            else if (i == size - 2) marker = "-";
+            else                    marker = " ";
+
+            String status = job.process.isAlive() ? "Running" : "Done";
+
+            // ✅ Status padded to exactly 24 characters
+            String paddedStatus = String.format("%-24s", status);
+
+            // Format: [N]+  <24-char status><command> &
+            System.out.println("[" + job.number + "]" + marker + "  " + paddedStatus + job.command + " &");
+
+            if (!job.process.isAlive()) {
+                toRemove.add(job); // reap done jobs
+            }
+        }
+
+        jobList.removeAll(toRemove);
     }
 
     private static List<String> parseInput(String input) {
