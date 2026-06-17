@@ -2,7 +2,6 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.PrintStream;
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Scanner;
 
@@ -128,7 +127,6 @@ public class Main {
                         }
 
                     } else if (command.equals("jobs")) {
-                        // ✅ FIXED FORMAT: [N]+  Running                 cmd &
                         printJobs();
                     }
 
@@ -187,7 +185,6 @@ public class Main {
         }
     }
 
-    // ✅ FIXED: Exact jobs output format
     private static void printJobs() {
         int size = jobList.size();
         List<Job> toRemove = new ArrayList<>();
@@ -195,23 +192,25 @@ public class Main {
         for (int i = 0; i < size; i++) {
             Job job = jobList.get(i);
 
-            // Determine marker: last job = +, second last = -, others = space
             String marker;
             if (i == size - 1)      marker = "+";
             else if (i == size - 2) marker = "-";
             else                    marker = " ";
 
-            String status = job.process.isAlive() ? "Running" : "Done";
+            boolean alive = job.process.isAlive();
+            String status = alive ? "Running" : "Done";
 
-            // ✅ Status padded to exactly 24 characters
-            String paddedStatus = String.format("%-24s", status);
+            // 17 spaces after status (Running=7+17=24 chars, Done=4+17=21 chars)
+            String line = "[" + job.number + "]" + marker + "  "
+                        + status + " ".repeat(17)
+                        + job.command;
 
-            // Format: [N]+  <24-char status><command> &
-            System.out.println("[" + job.number + "]" + marker + "  " + paddedStatus + job.command + " &");
+            // Only Running jobs get " &" at the end — Done jobs do NOT
+            if (alive) line += " &";
 
-            if (!job.process.isAlive()) {
-                toRemove.add(job); // reap done jobs
-            }
+            System.out.println(line);
+
+            if (!alive) toRemove.add(job);
         }
 
         jobList.removeAll(toRemove);
@@ -243,9 +242,14 @@ public class Main {
                 }
                 if (i < input.length()) i++;
             } else if (c == ' ' || c == '\t') {
-                if (current.length() > 0) { tokens.add(current.toString()); current = new StringBuilder(); }
+                if (current.length() > 0) {
+                    tokens.add(current.toString());
+                    current = new StringBuilder();
+                }
                 i++;
-            } else { current.append(c); i++; }
+            } else {
+                current.append(c); i++;
+            }
         }
 
         if (current.length() > 0) tokens.add(current.toString());
