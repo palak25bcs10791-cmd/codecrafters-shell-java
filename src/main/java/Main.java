@@ -7,10 +7,9 @@ import java.util.List;
 import java.util.Scanner;
 
 public class Main {
+
     private static final String[] BUILTINS = {"echo", "exit", "type", "pwd", "cd", "jobs"};
     private static String currentDir = System.getProperty("user.dir");
-    private static List<Job> jobList = new ArrayList<>();
-    private static int nextJobNumber = 1;
 
     static class Job {
         int number;
@@ -23,6 +22,9 @@ public class Main {
             this.command = command;
         }
     }
+
+    private static List<Job> jobList = new ArrayList<>();
+    private static int nextJobNumber = 1;
 
     public static void main(String[] args) throws Exception {
         Scanner scanner = new Scanner(System.in);
@@ -39,6 +41,7 @@ public class Main {
             List<String> tokens = parseInput(input);
             if (tokens.isEmpty()) continue;
 
+            // Detect background &
             boolean runInBackground = false;
             if (tokens.get(tokens.size() - 1).equals("&")) {
                 runInBackground = true;
@@ -56,9 +59,9 @@ public class Main {
             for (int i = 1; i < tokens.size(); i++) {
                 String tok = tokens.get(i);
                 if ((tok.equals(">") || tok.equals("1>")) && i + 1 < tokens.size()) {
-                    stdoutFile = tokens.get(++i);
+                    stdoutFile = tokens.get(++i); stdoutAppend = false;
                 } else if (tok.equals("2>") && i + 1 < tokens.size()) {
-                    stderrFile = tokens.get(++i);
+                    stderrFile = tokens.get(++i); stderrAppend = false;
                 } else if ((tok.equals(">>") || tok.equals("1>>")) && i + 1 < tokens.size()) {
                     stdoutFile = tokens.get(++i); stdoutAppend = true;
                 } else if (tok.equals("2>>") && i + 1 < tokens.size()) {
@@ -69,17 +72,72 @@ public class Main {
             }
 
             if (command.equals("exit")) {
-                System.exit(cmdArgs.isEmpty() ? 0 : Integer.parseInt(cmdArgs.get(0)));
+                int code = cmdArgs.isEmpty() ? 0 : Integer.parseInt(cmdArgs.get(0));
+                System.exit(code);
             }
 
-            if (command.equals("jobs")) {
-                printJobs();
-                continue;
-            }
+            boolean isBuiltin = command.equals("echo") || command.equals("type")
+                    || command.equals("pwd") || command.equals("cd")
+                    || command.equals("jobs");
 
-            // Builtin handling (simplified for focus)
-            if (isBuiltin(command)) {
-                handleBuiltin(command, cmdArgs, stdoutFile, stderrFile, stdoutAppend, stderrAppend);
+            if (isBuiltin) {
+                PrintStream savedOut = System.out;
+                PrintStream savedErr = System.err;
+                PrintStream newOut = null;
+                PrintStream newErr = null;
+
+                try {
+                    if (stdoutFile != null) {
+                        newOut = new PrintStream(new FileOutputStream(stdoutFile, stdoutAppend));
+                        System.setOut(newOut);
+                    }
+                    if (stderrFile != null) {
+                        newErr = new PrintStream(new FileOutputStream(stderrFile, stderrAppend));
+                        System.setErr(newErr);
+                    }
+
+                    if (command.equals("echo")) {
+                        System.out.println(String.join(" ", cmdArgs));
+
+                    } else if (command.equals("type")) {
+                        if (!cmdArgs.isEmpty()) handleType(cmdArgs.get(0));
+
+                    } else if (command.equals("pwd")) {
+                        System.out.println(currentDir);
+
+                    } else if (command.equals("cd")) {
+                        String target = cmdArgs.isEmpty() ? "~" : cmdArgs.get(0);
+                        if (target.equals("~") || target.isEmpty()) {
+                            String home = System.getenv("HOME");
+                            if (home == null) home = System.getProperty("user.home");
+                            currentDir = home;
+                        } else {
+                            if (target.startsWith("~/")) {
+                                String home = System.getenv("HOME");
+                                if (home == null) home = System.getProperty("user.home");
+                                target = home + target.substring(1);
+                            }
+                            File dir = target.startsWith("/")
+                                    ? new File(target)
+                                    : new File(currentDir, target);
+                            if (dir.exists() && dir.isDirectory()) {
+                                currentDir = dir.getCanonicalPath();
+                            } else {
+                                System.err.println("cd: " + cmdArgs.get(0) + ": No such file or directory");
+                            }
+                        }
+
+                    } else if (command.equals("jobs")) {
+                        // ✅ FIXED FORMAT: [N]+  Running                 cmd &
+                        printJobs();
+                    }
+
+                } finally {
+                    System.setOut(savedOut);
+                    System.setErr(savedErr);
+                    if (newOut != null) { newOut.flush(); newOut.close(); }
+                    if (newErr != null) { newErr.flush(); newErr.close(); }
+                }
                 continue;
             }
 
@@ -87,48 +145,129 @@ public class Main {
             File executable = findInPath(command);
             if (executable != null) {
                 List<String> cmdList = new ArrayList<>();
-                cmdList.add(executable.getAbsolutePath());
+                cmdList.add(command);
                 cmdList.addAll(cmdArgs);
 
                 ProcessBuilder pb = new ProcessBuilder(cmdList);
-                if (stdoutFile != null) pb.redirectOutput(stdoutAppend ? ProcessBuilder.Redirect.appendTo(new File(stdoutFile)) : ProcessBuilder.Redirect.to(new File(stdoutFile)));
-                if (stderrFile != null) pb.redirectError(stderrAppend ? ProcessBuilder.Redirect.appendTo(new File(stderrFile)) : ProcessBuilder.Redirect.to(new File(stderrFile)));
+
+                if (stdoutFile != null) {
+                    File f = new File(stdoutFile);
+                    pb.redirectOutput(stdoutAppend
+                            ? ProcessBuilder.Redirect.appendTo(f)
+                            : ProcessBuilder.Redirect.to(f));
+                } else {
+                    pb.redirectOutput(ProcessBuilder.Redirect.INHERIT);
+                }
+
+                if (stderrFile != null) {
+                    File f = new File(stderrFile);
+                    pb.redirectError(stderrAppend
+                            ? ProcessBuilder.Redirect.appendTo(f)
+                            : ProcessBuilder.Redirect.to(f));
+                } else {
+                    pb.redirectError(ProcessBuilder.Redirect.INHERIT);
+                }
 
                 Process process = pb.start();
+                process.getOutputStream().close();
+
                 if (runInBackground) {
                     int jobNum = nextJobNumber++;
-                    jobList.add(new Job(jobNum, process, command + " " + String.join(" ", cmdArgs)));
-                    // Only print PID if explicitly required by your specific test suite instructions
+                    long pid = process.pid();
+                    String jobCmd = command + (cmdArgs.isEmpty() ? "" : " " + String.join(" ", cmdArgs));
+                    System.out.println("[" + jobNum + "] " + pid);
+                    jobList.add(new Job(jobNum, process, jobCmd));
                 } else {
                     process.waitFor();
                 }
-            } else {
-                System.err.println(command + ": command not found");
+                continue;
             }
+
+            System.err.println(command + ": command not found");
         }
     }
 
+    // ✅ FIXED: Exact jobs output format
     private static void printJobs() {
-        Iterator<Job> iterator = jobList.iterator();
+        int size = jobList.size();
         List<Job> toRemove = new ArrayList<>();
 
-        while (iterator.hasNext()) {
-            Job job = iterator.next();
+        for (int i = 0; i < size; i++) {
+            Job job = jobList.get(i);
+
+            // Determine marker: last job = +, second last = -, others = space
+            String marker;
+            if (i == size - 1)      marker = "+";
+            else if (i == size - 2) marker = "-";
+            else                    marker = " ";
+
+            String status = job.process.isAlive() ? "Running" : "Done";
+
+            // ✅ Status padded to exactly 24 characters
+            String paddedStatus = String.format("%-24s", status);
+
+            // Format: [N]+  <24-char status><command> &
+            System.out.println("[" + job.number + "]" + marker + "  " + paddedStatus + job.command + " &");
+
             if (!job.process.isAlive()) {
-                System.out.printf("[%d]+  Done                    %s%n", job.number, job.command);
-                toRemove.add(job);
-            } else {
-                System.out.printf("[%d]+  Running                 %s &%n", job.number, job.command);
+                toRemove.add(job); // reap done jobs
             }
         }
+
         jobList.removeAll(toRemove);
     }
 
-    // ... Keep your existing parseInput, findInPath, and handleBuiltin methods here ...
-    private static boolean isBuiltin(String cmd) {
-        for (String b : BUILTINS) if (b.equals(cmd)) return true;
-        return false;
+    private static List<String> parseInput(String input) {
+        List<String> tokens = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        int i = 0;
+
+        while (i < input.length()) {
+            char c = input.charAt(i);
+            if (c == '\\') {
+                i++;
+                if (i < input.length()) { current.append(input.charAt(i)); i++; }
+            } else if (c == '\'') {
+                i++;
+                while (i < input.length() && input.charAt(i) != '\'') current.append(input.charAt(i++));
+                if (i < input.length()) i++;
+            } else if (c == '"') {
+                i++;
+                while (i < input.length() && input.charAt(i) != '"') {
+                    if (input.charAt(i) == '\\' && i + 1 < input.length()) {
+                        char next = input.charAt(i + 1);
+                        if (next == '"' || next == '\\' || next == '$' || next == '`') {
+                            current.append(next); i += 2;
+                        } else { current.append('\\'); i++; }
+                    } else { current.append(input.charAt(i++)); }
+                }
+                if (i < input.length()) i++;
+            } else if (c == ' ' || c == '\t') {
+                if (current.length() > 0) { tokens.add(current.toString()); current = new StringBuilder(); }
+                i++;
+            } else { current.append(c); i++; }
+        }
+
+        if (current.length() > 0) tokens.add(current.toString());
+        return tokens;
     }
-    
-    // Include parseInput, findInPath, and handleBuiltin from your previous code here.
+
+    private static void handleType(String cmd) {
+        for (String b : BUILTINS) {
+            if (b.equals(cmd)) { System.out.println(cmd + " is a shell builtin"); return; }
+        }
+        File file = findInPath(cmd);
+        if (file != null) { System.out.println(cmd + " is " + file.getAbsolutePath()); return; }
+        System.out.println(cmd + ": not found");
+    }
+
+    private static File findInPath(String command) {
+        String pathEnv = System.getenv("PATH");
+        if (pathEnv == null) return null;
+        for (String dir : pathEnv.split(":")) {
+            File file = new File(dir, command);
+            if (file.exists() && file.canExecute()) return file;
+        }
+        return null;
+    }
 }
