@@ -4,6 +4,7 @@ import java.io.PrintStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Scanner;
+import java.util.concurrent.TimeUnit;
 
 public class Main {
 
@@ -29,7 +30,7 @@ public class Main {
         Scanner scanner = new Scanner(System.in);
 
         while (true) {
-            // ✅ NEW: Reap finished jobs BEFORE showing the prompt
+            // Reap finished jobs BEFORE showing the prompt
             reapBeforePrompt();
 
             System.out.print("$ ");
@@ -43,7 +44,6 @@ public class Main {
             List<String> tokens = parseInput(input);
             if (tokens.isEmpty()) continue;
 
-            // Detect background &
             boolean runInBackground = false;
             if (tokens.get(tokens.size() - 1).equals("&")) {
                 runInBackground = true;
@@ -100,13 +100,10 @@ public class Main {
 
                     if (command.equals("echo")) {
                         System.out.println(String.join(" ", cmdArgs));
-
                     } else if (command.equals("type")) {
                         if (!cmdArgs.isEmpty()) handleType(cmdArgs.get(0));
-
                     } else if (command.equals("pwd")) {
                         System.out.println(currentDir);
-
                     } else if (command.equals("cd")) {
                         String target = cmdArgs.isEmpty() ? "~" : cmdArgs.get(0);
                         if (target.equals("~") || target.isEmpty()) {
@@ -128,7 +125,6 @@ public class Main {
                                 System.err.println("cd: " + cmdArgs.get(0) + ": No such file or directory");
                             }
                         }
-
                     } else if (command.equals("jobs")) {
                         printJobs();
                     }
@@ -142,7 +138,6 @@ public class Main {
                 continue;
             }
 
-            // External program
             File executable = findInPath(command);
             if (executable != null) {
                 List<String> cmdList = new ArrayList<>();
@@ -188,23 +183,33 @@ public class Main {
         }
     }
 
-    // ✅ NEW: Called before every prompt — prints Done for finished jobs and removes them
+    // Called before every prompt
     private static void reapBeforePrompt() {
         int size = jobList.size();
         List<Job> toRemove = new ArrayList<>();
 
         for (int i = 0; i < size; i++) {
             Job job = jobList.get(i);
+
+            // ✅ FIX: Give process up to 50ms to finish (handles race condition
+            // where job exits just before we check)
+            if (job.process.isAlive()) {
+                try {
+                    job.process.waitFor(50, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+
             if (!job.process.isAlive()) {
-                // Marker based on position in full list
                 String marker;
                 if (i == size - 1)      marker = "+";
                 else if (i == size - 2) marker = "-";
                 else                    marker = " ";
 
-                // Done lines do NOT have " &" at the end
-                System.out.println("[" + job.number + "]" + marker + "  Done"
-                        + " ".repeat(17) + job.command);
+                // Done lines: 17 spaces after status, NO trailing &
+                System.out.println("[" + job.number + "]" + marker
+                        + "  Done" + " ".repeat(17) + job.command);
                 toRemove.add(job);
             }
         }
@@ -212,13 +217,22 @@ public class Main {
         jobList.removeAll(toRemove);
     }
 
-    // Called by the jobs builtin command
+    // Called by the jobs builtin
     private static void printJobs() {
         int size = jobList.size();
         List<Job> toRemove = new ArrayList<>();
 
         for (int i = 0; i < size; i++) {
             Job job = jobList.get(i);
+
+            // Also wait briefly here in case a job just finished
+            if (job.process.isAlive()) {
+                try {
+                    job.process.waitFor(50, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
 
             String marker;
             if (i == size - 1)      marker = "+";
@@ -228,13 +242,10 @@ public class Main {
             boolean alive = job.process.isAlive();
             String status = alive ? "Running" : "Done";
 
-            // 17 spaces after status
             String line = "[" + job.number + "]" + marker + "  "
-                        + status + " ".repeat(17)
-                        + job.command;
+                        + status + " ".repeat(17) + job.command;
 
-            // Only Running jobs get " &"
-            if (alive) line += " &";
+            if (alive) line += " &";  // Only Running gets &
 
             System.out.println(line);
             if (!alive) toRemove.add(job);
