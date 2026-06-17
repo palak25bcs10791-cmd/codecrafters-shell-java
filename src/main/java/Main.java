@@ -29,6 +29,9 @@ public class Main {
         Scanner scanner = new Scanner(System.in);
 
         while (true) {
+            // ✅ NEW: Reap finished jobs BEFORE showing the prompt
+            reapBeforePrompt();
+
             System.out.print("$ ");
             System.out.flush();
 
@@ -185,6 +188,31 @@ public class Main {
         }
     }
 
+    // ✅ NEW: Called before every prompt — prints Done for finished jobs and removes them
+    private static void reapBeforePrompt() {
+        int size = jobList.size();
+        List<Job> toRemove = new ArrayList<>();
+
+        for (int i = 0; i < size; i++) {
+            Job job = jobList.get(i);
+            if (!job.process.isAlive()) {
+                // Marker based on position in full list
+                String marker;
+                if (i == size - 1)      marker = "+";
+                else if (i == size - 2) marker = "-";
+                else                    marker = " ";
+
+                // Done lines do NOT have " &" at the end
+                System.out.println("[" + job.number + "]" + marker + "  Done"
+                        + " ".repeat(17) + job.command);
+                toRemove.add(job);
+            }
+        }
+
+        jobList.removeAll(toRemove);
+    }
+
+    // Called by the jobs builtin command
     private static void printJobs() {
         int size = jobList.size();
         List<Job> toRemove = new ArrayList<>();
@@ -200,16 +228,15 @@ public class Main {
             boolean alive = job.process.isAlive();
             String status = alive ? "Running" : "Done";
 
-            // 17 spaces after status (Running=7+17=24 chars, Done=4+17=21 chars)
+            // 17 spaces after status
             String line = "[" + job.number + "]" + marker + "  "
                         + status + " ".repeat(17)
                         + job.command;
 
-            // Only Running jobs get " &" at the end — Done jobs do NOT
+            // Only Running jobs get " &"
             if (alive) line += " &";
 
             System.out.println(line);
-
             if (!alive) toRemove.add(job);
         }
 
