@@ -1,4 +1,6 @@
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.PrintStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Scanner;
@@ -24,64 +26,130 @@ public class Main {
             if (tokens.isEmpty()) continue;
 
             String command = tokens.get(0);
-            List<String> cmdArgs = tokens.subList(1, tokens.size());
+            List<String> cmdArgs = new ArrayList<>();
+
+            // ✅ NEW: Redirect tracking
+            String stdoutFile = null;
+            String stderrFile = null;
+            boolean stdoutAppend = false;
+            boolean stderrAppend = false;
+
+            // ✅ NEW: Extract redirect operators from token list
+            for (int i = 1; i < tokens.size(); i++) {
+                String tok = tokens.get(i);
+                if ((tok.equals(">") || tok.equals("1>")) && i + 1 < tokens.size()) {
+                    stdoutFile = tokens.get(++i);
+                    stdoutAppend = false;
+                } else if (tok.equals("2>") && i + 1 < tokens.size()) {
+                    stderrFile = tokens.get(++i);
+                    stderrAppend = false;
+                } else if ((tok.equals(">>") || tok.equals("1>>")) && i + 1 < tokens.size()) {
+                    stdoutFile = tokens.get(++i);
+                    stdoutAppend = true;
+                } else if (tok.equals("2>>") && i + 1 < tokens.size()) {
+                    stderrFile = tokens.get(++i);
+                    stderrAppend = true;
+                } else {
+                    cmdArgs.add(tok);
+                }
+            }
 
             if (command.equals("exit")) {
                 int code = cmdArgs.isEmpty() ? 0 : Integer.parseInt(cmdArgs.get(0));
                 System.exit(code);
             }
 
-            if (command.equals("echo")) {
-                System.out.println(String.join(" ", cmdArgs));
-                continue;
-            }
+            // ✅ BUILTIN commands — redirect System.out/err temporarily
+            boolean isBuiltin = command.equals("echo") || command.equals("type")
+                    || command.equals("pwd") || command.equals("cd");
 
-            if (command.equals("type")) {
-                if (!cmdArgs.isEmpty()) handleType(cmdArgs.get(0));
-                continue;
-            }
+            if (isBuiltin) {
+                PrintStream savedOut = System.out;
+                PrintStream savedErr = System.err;
+                PrintStream newOut = null;
+                PrintStream newErr = null;
 
-            if (command.equals("pwd")) {
-                System.out.println(currentDir);
-                continue;
-            }
+                try {
+                    if (stdoutFile != null) {
+                        newOut = new PrintStream(new FileOutputStream(stdoutFile, stdoutAppend));
+                        System.setOut(newOut);
+                    }
+                    if (stderrFile != null) {
+                        newErr = new PrintStream(new FileOutputStream(stderrFile, stderrAppend));
+                        System.setErr(newErr);
+                    }
 
-            if (command.equals("cd")) {
-                String target = cmdArgs.isEmpty() ? "~" : cmdArgs.get(0);
+                    if (command.equals("echo")) {
+                        System.out.println(String.join(" ", cmdArgs));
 
-                if (target.equals("~") || target.isEmpty()) {
-                    String home = System.getenv("HOME");
-                    if (home == null) home = System.getProperty("user.home");
-                    currentDir = home;
-                    continue;
+                    } else if (command.equals("type")) {
+                        if (!cmdArgs.isEmpty()) handleType(cmdArgs.get(0));
+
+                    } else if (command.equals("pwd")) {
+                        System.out.println(currentDir);
+
+                    } else if (command.equals("cd")) {
+                        String target = cmdArgs.isEmpty() ? "~" : cmdArgs.get(0);
+                        if (target.equals("~") || target.isEmpty()) {
+                            String home = System.getenv("HOME");
+                            if (home == null) home = System.getProperty("user.home");
+                            currentDir = home;
+                        } else {
+                            if (target.startsWith("~/")) {
+                                String home = System.getenv("HOME");
+                                if (home == null) home = System.getProperty("user.home");
+                                target = home + target.substring(1);
+                            }
+                            File dir = target.startsWith("/")
+                                    ? new File(target)
+                                    : new File(currentDir, target);
+                            if (dir.exists() && dir.isDirectory()) {
+                                currentDir = dir.getCanonicalPath();
+                            } else {
+                                System.err.println("cd: " + cmdArgs.get(0) + ": No such file or directory");
+                            }
+                        }
+                    }
+
+                } finally {
+                    // Always restore System.out and System.err
+                    System.setOut(savedOut);
+                    System.setErr(savedErr);
+                    if (newOut != null) { newOut.flush(); newOut.close(); }
+                    if (newErr != null) { newErr.flush(); newErr.close(); }
                 }
-
-                if (target.startsWith("~/")) {
-                    String home = System.getenv("HOME");
-                    if (home == null) home = System.getProperty("user.home");
-                    target = home + target.substring(1);
-                }
-
-                File dir = target.startsWith("/")
-                        ? new File(target)
-                        : new File(currentDir, target);
-
-                if (dir.exists() && dir.isDirectory()) {
-                    currentDir = dir.getCanonicalPath();
-                } else {
-                    System.err.println("cd: " + cmdArgs.get(0) + ": No such file or directory");
-                }
                 continue;
             }
 
+            // ✅ EXTERNAL programs — use ProcessBuilder redirect
             File executable = findInPath(command);
             if (executable != null) {
                 List<String> cmdList = new ArrayList<>();
                 cmdList.add(command);
                 cmdList.addAll(cmdArgs);
+
                 ProcessBuilder pb = new ProcessBuilder(cmdList);
-                pb.redirectOutput(ProcessBuilder.Redirect.INHERIT);
-                pb.redirectError(ProcessBuilder.Redirect.INHERIT);
+
+                // stdout
+                if (stdoutFile != null) {
+                    File f = new File(stdoutFile);
+                    pb.redirectOutput(stdoutAppend
+                            ? ProcessBuilder.Redirect.appendTo(f)
+                            : ProcessBuilder.Redirect.to(f));
+                } else {
+                    pb.redirectOutput(ProcessBuilder.Redirect.INHERIT);
+                }
+
+                // stderr
+                if (stderrFile != null) {
+                    File f = new File(stderrFile);
+                    pb.redirectError(stderrAppend
+                            ? ProcessBuilder.Redirect.appendTo(f)
+                            : ProcessBuilder.Redirect.to(f));
+                } else {
+                    pb.redirectError(ProcessBuilder.Redirect.INHERIT);
+                }
+
                 Process process = pb.start();
                 process.getOutputStream().close();
                 process.waitFor();
@@ -101,44 +169,31 @@ public class Main {
             char c = input.charAt(i);
 
             if (c == '\\') {
-                // Backslash OUTSIDE quotes: always escapes next character
                 i++;
-                if (i < input.length()) {
-                    current.append(input.charAt(i));
-                    i++;
-                }
+                if (i < input.length()) { current.append(input.charAt(i)); i++; }
 
             } else if (c == '\'') {
-                // Single quote: everything literal until next '
                 i++;
                 while (i < input.length() && input.charAt(i) != '\'') {
-                    current.append(input.charAt(i));
-                    i++;
+                    current.append(input.charAt(i++));
                 }
                 if (i < input.length()) i++;
 
             } else if (c == '"') {
-                // ✅ UPDATED: Double quote with smart backslash handling
                 i++;
                 while (i < input.length() && input.charAt(i) != '"') {
                     if (input.charAt(i) == '\\' && i + 1 < input.length()) {
                         char next = input.charAt(i + 1);
                         if (next == '"' || next == '\\' || next == '$' || next == '`') {
-                            // ✅ These are valid escapes inside double quotes
-                            // Consume the \ and add the next char literally
-                            current.append(next);
-                            i += 2;
+                            current.append(next); i += 2;
                         } else {
-                            // ✅ Any other \X inside double quotes → keep the \ literally
-                            current.append('\\');
-                            i++;
+                            current.append('\\'); i++;
                         }
                     } else {
-                        current.append(input.charAt(i));
-                        i++;
+                        current.append(input.charAt(i++));
                     }
                 }
-                if (i < input.length()) i++; // skip closing "
+                if (i < input.length()) i++;
 
             } else if (c == ' ' || c == '\t') {
                 if (current.length() > 0) {
@@ -148,15 +203,11 @@ public class Main {
                 i++;
 
             } else {
-                current.append(c);
-                i++;
+                current.append(c); i++;
             }
         }
 
-        if (current.length() > 0) {
-            tokens.add(current.toString());
-        }
-
+        if (current.length() > 0) tokens.add(current.toString());
         return tokens;
     }
 
