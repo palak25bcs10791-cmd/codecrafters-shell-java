@@ -2,14 +2,30 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.PrintStream;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Scanner;
 
 public class Main {
 
-    // ✅ "jobs" added to builtins list
     private static final String[] BUILTINS = {"echo", "exit", "type", "pwd", "cd", "jobs"};
     private static String currentDir = System.getProperty("user.dir");
+
+    // ✅ NEW: Job data structure
+    static class Job {
+        int number;
+        Process process;
+        String command; // command as originally typed
+
+        Job(int number, Process process, String command) {
+            this.number = number;
+            this.process = process;
+            this.command = command;
+        }
+    }
+
+    private static List<Job> jobList = new ArrayList<>();
+    private static int nextJobNumber = 1;
 
     public static void main(String[] args) throws Exception {
         Scanner scanner = new Scanner(System.in);
@@ -25,6 +41,14 @@ public class Main {
 
             List<String> tokens = parseInput(input);
             if (tokens.isEmpty()) continue;
+
+            // ✅ NEW: Detect background execution — & must be the last token
+            boolean runInBackground = false;
+            if (tokens.get(tokens.size() - 1).equals("&")) {
+                runInBackground = true;
+                tokens.remove(tokens.size() - 1); // remove the &
+                if (tokens.isEmpty()) continue;
+            }
 
             String command = tokens.get(0);
             List<String> cmdArgs = new ArrayList<>();
@@ -105,8 +129,18 @@ public class Main {
                         }
 
                     } else if (command.equals("jobs")) {
-                        // ✅ NEW: Empty for now — no output when no jobs running
-                        // Will be filled in later stages
+                        // ✅ List all tracked jobs
+                        // Running jobs stay; Done jobs are shown and removed (reaping)
+                        Iterator<Job> it = jobList.iterator();
+                        while (it.hasNext()) {
+                            Job job = it.next();
+                            if (job.process.isAlive()) {
+                                System.out.println("[" + job.number + "] Running    " + job.command);
+                            } else {
+                                System.out.println("[" + job.number + "]+ Done    " + job.command);
+                                it.remove(); // reap it
+                            }
+                        }
                     }
 
                 } finally {
@@ -118,6 +152,7 @@ public class Main {
                 continue;
             }
 
+            // External program
             File executable = findInPath(command);
             if (executable != null) {
                 List<String> cmdList = new ArrayList<>();
@@ -146,7 +181,21 @@ public class Main {
 
                 Process process = pb.start();
                 process.getOutputStream().close();
-                process.waitFor();
+
+                if (runInBackground) {
+                    // ✅ NEW: Background — don't wait, print [N] PID, store job
+                    int jobNum = nextJobNumber++;
+                    long pid = process.pid();
+
+                    // Store original command string for jobs display
+                    String jobCmd = command + (cmdArgs.isEmpty() ? "" : " " + String.join(" ", cmdArgs));
+
+                    System.out.println("[" + jobNum + "] " + pid);
+                    jobList.add(new Job(jobNum, process, jobCmd));
+                } else {
+                    // Foreground — wait for process to finish
+                    process.waitFor();
+                }
                 continue;
             }
 
