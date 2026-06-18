@@ -1,21 +1,34 @@
 import java.io.*;
 import java.util.*;
 import java.util.concurrent.*;
-import java.util.concurrent.atomic.*;
 
 public class Main {
 
     static final Set<String> BUILTINS = Set.of("echo", "exit", "type", "pwd", "cd");
 
-    // Background job tracking
-    static final Map<Integer, Process> jobs = new LinkedHashMap<>();
-    static final AtomicInteger nextJobId = new AtomicInteger(1);
-    static final Set<Integer> freedJobIds = new TreeSet<>();
+    static final Map<Integer, JobEntry> jobs = new LinkedHashMap<>();
+    static int nextJobId = 1;
+
+    static class JobEntry {
+        int id;
+        Process process;
+        String command;
+        volatile boolean done = false;
+
+        JobEntry(int id, Process process, String command) {
+            this.id = id;
+            this.process = process;
+            this.command = command;
+        }
+    }
 
     public static void main(String[] args) throws Exception {
         BufferedReader reader = new BufferedReader(new InputStreamReader(System.in));
 
         while (true) {
+            // Before printing prompt, notify any completed background jobs
+            checkCompletedJobs();
+
             System.out.print("$ ");
             System.out.flush();
 
@@ -24,7 +37,6 @@ public class Main {
             line = line.trim();
             if (line.isEmpty()) continue;
 
-            // Check for background job
             boolean background = false;
             if (line.endsWith("&")) {
                 background = true;
@@ -41,39 +53,48 @@ public class Main {
         }
     }
 
+    static void checkCompletedJobs() {
+        List<Integer> toRemove = new ArrayList<>();
+        for (Map.Entry<Integer, JobEntry> entry : jobs.entrySet()) {
+            JobEntry job = entry.getValue();
+            if (job.done) {
+                System.out.println("[" + job.id + "]+  Done                 " + job.command);
+                System.out.flush();
+                toRemove.add(entry.getKey());
+            }
+        }
+        for (int id : toRemove) {
+            jobs.remove(id);
+        }
+    }
+
     static void runBackground(String line) throws Exception {
         List<String> tokens = tokenize(line);
         if (tokens.isEmpty()) return;
+
+        // Find next available job id
+        int jobId;
+        if (jobs.isEmpty()) {
+            nextJobId = 1;
+        }
+        jobId = nextJobId++;
 
         ProcessBuilder pb = new ProcessBuilder(tokens);
         pb.environment().putAll(System.getenv());
         pb.inheritIO();
         Process process = pb.start();
 
-        // Assign job number (recycle freed IDs first)
-        int jobId;
-        synchronized (freedJobIds) {
-            if (!freedJobIds.isEmpty()) {
-                jobId = freedJobIds.iterator().next();
-                freedJobIds.remove(jobId);
-            } else {
-                jobId = nextJobId.getAndIncrement();
-            }
-        }
+        JobEntry job = new JobEntry(jobId, process, line);
+        jobs.put(jobId, job);
 
-        jobs.put(jobId, process);
         System.out.println("[" + jobId + "] " + process.pid());
         System.out.flush();
 
-        // Watch for completion in background thread
-        final int fJobId = jobId;
+        // Watch for completion
         Thread watcher = new Thread(() -> {
             try {
                 process.waitFor();
-                jobs.remove(fJobId);
-                synchronized (freedJobIds) {
-                    freedJobIds.add(fJobId);
-                }
+                job.done = true;
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
