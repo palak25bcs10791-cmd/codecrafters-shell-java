@@ -2,8 +2,10 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.PrintStream;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Scanner;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 public class Main {
@@ -24,13 +26,22 @@ public class Main {
     }
 
     private static List<Job> jobList = new ArrayList<>();
-    private static int nextJobNumber = 1;
+
+    // ✅ NEW: Find smallest available job number (recycles gaps)
+    private static int getNextJobNumber() {
+        Set<Integer> used = new HashSet<>();
+        for (Job job : jobList) {
+            used.add(job.number);
+        }
+        int num = 1;
+        while (used.contains(num)) num++;
+        return num;
+    }
 
     public static void main(String[] args) throws Exception {
         Scanner scanner = new Scanner(System.in);
 
         while (true) {
-            // Reap finished jobs BEFORE showing the prompt
             reapBeforePrompt();
 
             System.out.print("$ ");
@@ -168,7 +179,8 @@ public class Main {
                 process.getOutputStream().close();
 
                 if (runInBackground) {
-                    int jobNum = nextJobNumber++;
+                    // ✅ Use recycled job number instead of incrementing counter
+                    int jobNum = getNextJobNumber();
                     long pid = process.pid();
                     String jobCmd = command + (cmdArgs.isEmpty() ? "" : " " + String.join(" ", cmdArgs));
                     System.out.println("[" + jobNum + "] " + pid);
@@ -183,7 +195,6 @@ public class Main {
         }
     }
 
-    // Called before every prompt
     private static void reapBeforePrompt() {
         int size = jobList.size();
         List<Job> toRemove = new ArrayList<>();
@@ -191,8 +202,6 @@ public class Main {
         for (int i = 0; i < size; i++) {
             Job job = jobList.get(i);
 
-            // ✅ FIX: Give process up to 50ms to finish (handles race condition
-            // where job exits just before we check)
             if (job.process.isAlive()) {
                 try {
                     job.process.waitFor(50, TimeUnit.MILLISECONDS);
@@ -207,7 +216,6 @@ public class Main {
                 else if (i == size - 2) marker = "-";
                 else                    marker = " ";
 
-                // Done lines: 17 spaces after status, NO trailing &
                 System.out.println("[" + job.number + "]" + marker
                         + "  Done" + " ".repeat(17) + job.command);
                 toRemove.add(job);
@@ -217,7 +225,6 @@ public class Main {
         jobList.removeAll(toRemove);
     }
 
-    // Called by the jobs builtin
     private static void printJobs() {
         int size = jobList.size();
         List<Job> toRemove = new ArrayList<>();
@@ -225,7 +232,6 @@ public class Main {
         for (int i = 0; i < size; i++) {
             Job job = jobList.get(i);
 
-            // Also wait briefly here in case a job just finished
             if (job.process.isAlive()) {
                 try {
                     job.process.waitFor(50, TimeUnit.MILLISECONDS);
@@ -245,7 +251,7 @@ public class Main {
             String line = "[" + job.number + "]" + marker + "  "
                         + status + " ".repeat(17) + job.command;
 
-            if (alive) line += " &";  // Only Running gets &
+            if (alive) line += " &";
 
             System.out.println(line);
             if (!alive) toRemove.add(job);
