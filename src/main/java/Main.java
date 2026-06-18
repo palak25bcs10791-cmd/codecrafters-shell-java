@@ -17,22 +17,16 @@ public class Main {
         int number;
         Process process;
         String command;
-
         Job(int number, Process process, String command) {
-            this.number = number;
-            this.process = process;
-            this.command = command;
+            this.number = number; this.process = process; this.command = command;
         }
     }
 
     private static List<Job> jobList = new ArrayList<>();
 
-    // ✅ NEW: Find smallest available job number (recycles gaps)
     private static int getNextJobNumber() {
         Set<Integer> used = new HashSet<>();
-        for (Job job : jobList) {
-            used.add(job.number);
-        }
+        for (Job job : jobList) used.add(job.number);
         int num = 1;
         while (used.contains(num)) num++;
         return num;
@@ -43,7 +37,6 @@ public class Main {
 
         while (true) {
             reapBeforePrompt();
-
             System.out.print("$ ");
             System.out.flush();
 
@@ -55,11 +48,18 @@ public class Main {
             List<String> tokens = parseInput(input);
             if (tokens.isEmpty()) continue;
 
+            // Detect background &
             boolean runInBackground = false;
             if (tokens.get(tokens.size() - 1).equals("&")) {
                 runInBackground = true;
                 tokens.remove(tokens.size() - 1);
                 if (tokens.isEmpty()) continue;
+            }
+
+            // ✅ NEW: Detect pipeline — if any token is |, route to pipeline handler
+            if (tokens.contains("|")) {
+                executePipeline(tokens);
+                continue;
             }
 
             String command = tokens.get(0);
@@ -98,7 +98,6 @@ public class Main {
                 PrintStream savedErr = System.err;
                 PrintStream newOut = null;
                 PrintStream newErr = null;
-
                 try {
                     if (stdoutFile != null) {
                         newOut = new PrintStream(new FileOutputStream(stdoutFile, stdoutAppend));
@@ -108,7 +107,6 @@ public class Main {
                         newErr = new PrintStream(new FileOutputStream(stderrFile, stderrAppend));
                         System.setErr(newErr);
                     }
-
                     if (command.equals("echo")) {
                         System.out.println(String.join(" ", cmdArgs));
                     } else if (command.equals("type")) {
@@ -128,8 +126,7 @@ public class Main {
                                 target = home + target.substring(1);
                             }
                             File dir = target.startsWith("/")
-                                    ? new File(target)
-                                    : new File(currentDir, target);
+                                    ? new File(target) : new File(currentDir, target);
                             if (dir.exists() && dir.isDirectory()) {
                                 currentDir = dir.getCanonicalPath();
                             } else {
@@ -139,7 +136,6 @@ public class Main {
                     } else if (command.equals("jobs")) {
                         printJobs();
                     }
-
                 } finally {
                     System.setOut(savedOut);
                     System.setErr(savedErr);
@@ -154,32 +150,18 @@ public class Main {
                 List<String> cmdList = new ArrayList<>();
                 cmdList.add(command);
                 cmdList.addAll(cmdArgs);
-
                 ProcessBuilder pb = new ProcessBuilder(cmdList);
-
                 if (stdoutFile != null) {
                     File f = new File(stdoutFile);
-                    pb.redirectOutput(stdoutAppend
-                            ? ProcessBuilder.Redirect.appendTo(f)
-                            : ProcessBuilder.Redirect.to(f));
-                } else {
-                    pb.redirectOutput(ProcessBuilder.Redirect.INHERIT);
-                }
-
+                    pb.redirectOutput(stdoutAppend ? ProcessBuilder.Redirect.appendTo(f) : ProcessBuilder.Redirect.to(f));
+                } else { pb.redirectOutput(ProcessBuilder.Redirect.INHERIT); }
                 if (stderrFile != null) {
                     File f = new File(stderrFile);
-                    pb.redirectError(stderrAppend
-                            ? ProcessBuilder.Redirect.appendTo(f)
-                            : ProcessBuilder.Redirect.to(f));
-                } else {
-                    pb.redirectError(ProcessBuilder.Redirect.INHERIT);
-                }
-
+                    pb.redirectError(stderrAppend ? ProcessBuilder.Redirect.appendTo(f) : ProcessBuilder.Redirect.to(f));
+                } else { pb.redirectError(ProcessBuilder.Redirect.INHERIT); }
                 Process process = pb.start();
                 process.getOutputStream().close();
-
                 if (runInBackground) {
-                    // ✅ Use recycled job number instead of incrementing counter
                     int jobNum = getNextJobNumber();
                     long pid = process.pid();
                     String jobCmd = command + (cmdArgs.isEmpty() ? "" : " " + String.join(" ", cmdArgs));
@@ -195,68 +177,87 @@ public class Main {
         }
     }
 
+    // ✅ NEW: Execute a pipeline of commands connected by |
+    private static void executePipeline(List<String> tokens) throws Exception {
+        // Split tokens on | to get list of commands
+        List<List<String>> commands = new ArrayList<>();
+        List<String> currentCmd = new ArrayList<>();
+
+        for (String tok : tokens) {
+            if (tok.equals("|")) {
+                if (!currentCmd.isEmpty()) {
+                    commands.add(new ArrayList<>(currentCmd));
+                    currentCmd.clear();
+                }
+            } else {
+                currentCmd.add(tok);
+            }
+        }
+        if (!currentCmd.isEmpty()) commands.add(currentCmd);
+        if (commands.size() < 2) return;
+
+        // Build a ProcessBuilder for each command in the pipeline
+        List<ProcessBuilder> builders = new ArrayList<>();
+        for (int i = 0; i < commands.size(); i++) {
+            List<String> cmd = commands.get(i);
+            ProcessBuilder pb = new ProcessBuilder(cmd);
+
+            // All processes: stderr → terminal
+            pb.redirectError(ProcessBuilder.Redirect.INHERIT);
+
+            // First process: stdin from terminal
+            if (i == 0) pb.redirectInput(ProcessBuilder.Redirect.INHERIT);
+
+            // Last process: stdout → terminal
+            if (i == commands.size() - 1) pb.redirectOutput(ProcessBuilder.Redirect.INHERIT);
+
+            builders.add(pb);
+        }
+
+        // ✅ startPipeline connects stdout→stdin between each adjacent pair
+        List<Process> processes = ProcessBuilder.startPipeline(builders);
+
+        // Wait for all processes to complete
+        for (Process p : processes) {
+            p.waitFor();
+        }
+    }
+
     private static void reapBeforePrompt() {
         int size = jobList.size();
         List<Job> toRemove = new ArrayList<>();
-
         for (int i = 0; i < size; i++) {
             Job job = jobList.get(i);
-
             if (job.process.isAlive()) {
-                try {
-                    job.process.waitFor(50, TimeUnit.MILLISECONDS);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
+                try { job.process.waitFor(50, TimeUnit.MILLISECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             }
-
             if (!job.process.isAlive()) {
-                String marker;
-                if (i == size - 1)      marker = "+";
-                else if (i == size - 2) marker = "-";
-                else                    marker = " ";
-
-                System.out.println("[" + job.number + "]" + marker
-                        + "  Done" + " ".repeat(17) + job.command);
+                String marker = (i == size - 1) ? "+" : (i == size - 2) ? "-" : " ";
+                System.out.println("[" + job.number + "]" + marker + "  Done" + " ".repeat(17) + job.command);
                 toRemove.add(job);
             }
         }
-
         jobList.removeAll(toRemove);
     }
 
     private static void printJobs() {
         int size = jobList.size();
         List<Job> toRemove = new ArrayList<>();
-
         for (int i = 0; i < size; i++) {
             Job job = jobList.get(i);
-
             if (job.process.isAlive()) {
-                try {
-                    job.process.waitFor(50, TimeUnit.MILLISECONDS);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
+                try { job.process.waitFor(50, TimeUnit.MILLISECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             }
-
-            String marker;
-            if (i == size - 1)      marker = "+";
-            else if (i == size - 2) marker = "-";
-            else                    marker = " ";
-
+            String marker = (i == size - 1) ? "+" : (i == size - 2) ? "-" : " ";
             boolean alive = job.process.isAlive();
-            String status = alive ? "Running" : "Done";
-
             String line = "[" + job.number + "]" + marker + "  "
-                        + status + " ".repeat(17) + job.command;
-
+                    + (alive ? "Running" : "Done") + " ".repeat(17) + job.command;
             if (alive) line += " &";
-
             System.out.println(line);
             if (!alive) toRemove.add(job);
         }
-
         jobList.removeAll(toRemove);
     }
 
@@ -264,7 +265,6 @@ public class Main {
         List<String> tokens = new ArrayList<>();
         StringBuilder current = new StringBuilder();
         int i = 0;
-
         while (i < input.length()) {
             char c = input.charAt(i);
             if (c == '\\') {
@@ -285,17 +285,16 @@ public class Main {
                     } else { current.append(input.charAt(i++)); }
                 }
                 if (i < input.length()) i++;
-            } else if (c == ' ' || c == '\t') {
-                if (current.length() > 0) {
-                    tokens.add(current.toString());
-                    current = new StringBuilder();
-                }
+            } else if (c == '|') {
+                // ✅ NEW: | is a special token separator (like space)
+                if (current.length() > 0) { tokens.add(current.toString()); current = new StringBuilder(); }
+                tokens.add("|");
                 i++;
-            } else {
-                current.append(c); i++;
-            }
+            } else if (c == ' ' || c == '\t') {
+                if (current.length() > 0) { tokens.add(current.toString()); current = new StringBuilder(); }
+                i++;
+            } else { current.append(c); i++; }
         }
-
         if (current.length() > 0) tokens.add(current.toString());
         return tokens;
     }
