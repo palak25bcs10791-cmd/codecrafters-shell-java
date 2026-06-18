@@ -1,9 +1,16 @@
 import java.io.*;
 import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
 
 public class Main {
 
     static final Set<String> BUILTINS = Set.of("echo", "exit", "type", "pwd", "cd");
+
+    // Background job tracking
+    static final Map<Integer, Process> jobs = new LinkedHashMap<>();
+    static final AtomicInteger nextJobId = new AtomicInteger(1);
+    static final Set<Integer> freedJobIds = new TreeSet<>();
 
     public static void main(String[] args) throws Exception {
         BufferedReader reader = new BufferedReader(new InputStreamReader(System.in));
@@ -17,12 +24,62 @@ public class Main {
             line = line.trim();
             if (line.isEmpty()) continue;
 
-            if (line.contains("|")) {
+            // Check for background job
+            boolean background = false;
+            if (line.endsWith("&")) {
+                background = true;
+                line = line.substring(0, line.length() - 1).trim();
+            }
+
+            if (background) {
+                runBackground(line);
+            } else if (line.contains("|")) {
                 executePipeline(line);
             } else {
                 executeCommand(line, null, System.out);
             }
         }
+    }
+
+    static void runBackground(String line) throws Exception {
+        List<String> tokens = tokenize(line);
+        if (tokens.isEmpty()) return;
+
+        ProcessBuilder pb = new ProcessBuilder(tokens);
+        pb.environment().putAll(System.getenv());
+        pb.inheritIO();
+        Process process = pb.start();
+
+        // Assign job number (recycle freed IDs first)
+        int jobId;
+        synchronized (freedJobIds) {
+            if (!freedJobIds.isEmpty()) {
+                jobId = freedJobIds.iterator().next();
+                freedJobIds.remove(jobId);
+            } else {
+                jobId = nextJobId.getAndIncrement();
+            }
+        }
+
+        jobs.put(jobId, process);
+        System.out.println("[" + jobId + "] " + process.pid());
+        System.out.flush();
+
+        // Watch for completion in background thread
+        final int fJobId = jobId;
+        Thread watcher = new Thread(() -> {
+            try {
+                process.waitFor();
+                jobs.remove(fJobId);
+                synchronized (freedJobIds) {
+                    freedJobIds.add(fJobId);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        watcher.setDaemon(true);
+        watcher.start();
     }
 
     static List<String> splitPipe(String line) {
