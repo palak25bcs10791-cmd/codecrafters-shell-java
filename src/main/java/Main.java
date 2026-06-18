@@ -1,3 +1,4 @@
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.PrintStream;
@@ -14,9 +15,7 @@ public class Main {
     private static String currentDir = System.getProperty("user.dir");
 
     static class Job {
-        int number;
-        Process process;
-        String command;
+        int number; Process process; String command;
         Job(int number, Process process, String command) {
             this.number = number; this.process = process; this.command = command;
         }
@@ -41,14 +40,12 @@ public class Main {
             System.out.flush();
 
             if (!scanner.hasNextLine()) break;
-
             String input = scanner.nextLine().trim();
             if (input.isEmpty()) continue;
 
             List<String> tokens = parseInput(input);
             if (tokens.isEmpty()) continue;
 
-            // Detect background &
             boolean runInBackground = false;
             if (tokens.get(tokens.size() - 1).equals("&")) {
                 runInBackground = true;
@@ -56,7 +53,6 @@ public class Main {
                 if (tokens.isEmpty()) continue;
             }
 
-            // ✅ NEW: Detect pipeline — if any token is |, route to pipeline handler
             if (tokens.contains("|")) {
                 executePipeline(tokens);
                 continue;
@@ -64,10 +60,8 @@ public class Main {
 
             String command = tokens.get(0);
             List<String> cmdArgs = new ArrayList<>();
-            String stdoutFile = null;
-            String stderrFile = null;
-            boolean stdoutAppend = false;
-            boolean stderrAppend = false;
+            String stdoutFile = null, stderrFile = null;
+            boolean stdoutAppend = false, stderrAppend = false;
 
             for (int i = 1; i < tokens.size(); i++) {
                 String tok = tokens.get(i);
@@ -79,9 +73,7 @@ public class Main {
                     stdoutFile = tokens.get(++i); stdoutAppend = true;
                 } else if (tok.equals("2>>") && i + 1 < tokens.size()) {
                     stderrFile = tokens.get(++i); stderrAppend = true;
-                } else {
-                    cmdArgs.add(tok);
-                }
+                } else { cmdArgs.add(tok); }
             }
 
             if (command.equals("exit")) {
@@ -89,15 +81,11 @@ public class Main {
                 System.exit(code);
             }
 
-            boolean isBuiltin = command.equals("echo") || command.equals("type")
-                    || command.equals("pwd") || command.equals("cd")
-                    || command.equals("jobs");
+            boolean isBuiltin = isBuiltinCommand(command);
 
             if (isBuiltin) {
-                PrintStream savedOut = System.out;
-                PrintStream savedErr = System.err;
-                PrintStream newOut = null;
-                PrintStream newErr = null;
+                PrintStream savedOut = System.out, savedErr = System.err;
+                PrintStream newOut = null, newErr = null;
                 try {
                     if (stdoutFile != null) {
                         newOut = new PrintStream(new FileOutputStream(stdoutFile, stdoutAppend));
@@ -107,38 +95,9 @@ public class Main {
                         newErr = new PrintStream(new FileOutputStream(stderrFile, stderrAppend));
                         System.setErr(newErr);
                     }
-                    if (command.equals("echo")) {
-                        System.out.println(String.join(" ", cmdArgs));
-                    } else if (command.equals("type")) {
-                        if (!cmdArgs.isEmpty()) handleType(cmdArgs.get(0));
-                    } else if (command.equals("pwd")) {
-                        System.out.println(currentDir);
-                    } else if (command.equals("cd")) {
-                        String target = cmdArgs.isEmpty() ? "~" : cmdArgs.get(0);
-                        if (target.equals("~") || target.isEmpty()) {
-                            String home = System.getenv("HOME");
-                            if (home == null) home = System.getProperty("user.home");
-                            currentDir = home;
-                        } else {
-                            if (target.startsWith("~/")) {
-                                String home = System.getenv("HOME");
-                                if (home == null) home = System.getProperty("user.home");
-                                target = home + target.substring(1);
-                            }
-                            File dir = target.startsWith("/")
-                                    ? new File(target) : new File(currentDir, target);
-                            if (dir.exists() && dir.isDirectory()) {
-                                currentDir = dir.getCanonicalPath();
-                            } else {
-                                System.err.println("cd: " + cmdArgs.get(0) + ": No such file or directory");
-                            }
-                        }
-                    } else if (command.equals("jobs")) {
-                        printJobs();
-                    }
+                    runBuiltin(tokens.subList(0, 1 + cmdArgs.size())); // command + args
                 } finally {
-                    System.setOut(savedOut);
-                    System.setErr(savedErr);
+                    System.setOut(savedOut); System.setErr(savedErr);
                     if (newOut != null) { newOut.flush(); newOut.close(); }
                     if (newErr != null) { newErr.flush(); newErr.close(); }
                 }
@@ -148,8 +107,7 @@ public class Main {
             File executable = findInPath(command);
             if (executable != null) {
                 List<String> cmdList = new ArrayList<>();
-                cmdList.add(command);
-                cmdList.addAll(cmdArgs);
+                cmdList.add(command); cmdList.addAll(cmdArgs);
                 ProcessBuilder pb = new ProcessBuilder(cmdList);
                 if (stdoutFile != null) {
                     File f = new File(stdoutFile);
@@ -167,9 +125,7 @@ public class Main {
                     String jobCmd = command + (cmdArgs.isEmpty() ? "" : " " + String.join(" ", cmdArgs));
                     System.out.println("[" + jobNum + "] " + pid);
                     jobList.add(new Job(jobNum, process, jobCmd));
-                } else {
-                    process.waitFor();
-                }
+                } else { process.waitFor(); }
                 continue;
             }
 
@@ -177,50 +133,143 @@ public class Main {
         }
     }
 
-    // ✅ NEW: Execute a pipeline of commands connected by |
+    // ✅ Execute a pipeline, handling both external and builtin commands
     private static void executePipeline(List<String> tokens) throws Exception {
-        // Split tokens on | to get list of commands
+        // Split on | to get individual command segments
         List<List<String>> commands = new ArrayList<>();
-        List<String> currentCmd = new ArrayList<>();
-
+        List<String> cur = new ArrayList<>();
         for (String tok : tokens) {
             if (tok.equals("|")) {
-                if (!currentCmd.isEmpty()) {
-                    commands.add(new ArrayList<>(currentCmd));
-                    currentCmd.clear();
-                }
-            } else {
-                currentCmd.add(tok);
-            }
+                if (!cur.isEmpty()) { commands.add(new ArrayList<>(cur)); cur.clear(); }
+            } else { cur.add(tok); }
         }
-        if (!currentCmd.isEmpty()) commands.add(currentCmd);
+        if (!cur.isEmpty()) commands.add(cur);
         if (commands.size() < 2) return;
 
-        // Build a ProcessBuilder for each command in the pipeline
+        int n = commands.size();
+
+        // Determine which stages are builtins
+        boolean[] builtin = new boolean[n];
+        boolean anyBuiltin = false;
+        for (int i = 0; i < n; i++) {
+            builtin[i] = isBuiltinCommand(commands.get(i).get(0));
+            if (builtin[i]) anyBuiltin = true;
+        }
+
+        // All external → use startPipeline (fast path)
+        if (!anyBuiltin) {
+            runExternalPipeline(commands);
+            return;
+        }
+
+        // ✅ Handle 2-command pipelines with builtins
+        if (n == 2) {
+            if (builtin[0] && !builtin[1]) {
+                // Case: BUILTIN | external
+                // 1. Capture builtin output
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                PrintStream savedOut = System.out;
+                System.setOut(new PrintStream(baos));
+                runBuiltin(commands.get(0));
+                System.out.flush();
+                System.setOut(savedOut);
+
+                // 2. Feed captured output as stdin to external command
+                ProcessBuilder pb = new ProcessBuilder(commands.get(1));
+                pb.redirectOutput(ProcessBuilder.Redirect.INHERIT);
+                pb.redirectError(ProcessBuilder.Redirect.INHERIT);
+                // stdin is PIPE by default — we write to it
+                Process p = pb.start();
+                p.getOutputStream().write(baos.toByteArray());
+                p.getOutputStream().close();
+                p.waitFor();
+
+            } else if (!builtin[0] && builtin[1]) {
+                // Case: external | BUILTIN
+                // Start external — drain its output (builtin doesn't read stdin)
+                ProcessBuilder pb = new ProcessBuilder(commands.get(0));
+                pb.redirectInput(ProcessBuilder.Redirect.INHERIT);
+                pb.redirectError(ProcessBuilder.Redirect.INHERIT);
+                // stdout goes to pipe; drainer thread reads and discards it
+                Process p = pb.start();
+
+                // ✅ Drain external's stdout so it doesn't block on full pipe buffer
+                Thread drainer = new Thread(() -> {
+                    try {
+                        byte[] buf = new byte[8192];
+                        while (p.getInputStream().read(buf) != -1) { /* discard */ }
+                    } catch (Exception ignored) {}
+                });
+                drainer.setDaemon(true);
+                drainer.start();
+
+                // Run builtin — its output goes to terminal
+                runBuiltin(commands.get(1));
+
+                p.waitFor();
+
+            } else {
+                // Both builtins — capture first, run second (second ignores stdin typically)
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                PrintStream savedOut = System.out;
+                System.setOut(new PrintStream(baos));
+                runBuiltin(commands.get(0));
+                System.out.flush();
+                System.setOut(savedOut);
+                runBuiltin(commands.get(1));
+            }
+            return;
+        }
+
+        // Multi-command pipeline (stage 34) — handle mixed or all-external
+        // For now, run as external pipeline (works for all-external multi-pipelines)
+        runExternalPipeline(commands);
+    }
+
+    // Run all-external pipeline using startPipeline
+    private static void runExternalPipeline(List<List<String>> commands) throws Exception {
+        int n = commands.size();
         List<ProcessBuilder> builders = new ArrayList<>();
-        for (int i = 0; i < commands.size(); i++) {
-            List<String> cmd = commands.get(i);
-            ProcessBuilder pb = new ProcessBuilder(cmd);
-
-            // All processes: stderr → terminal
+        for (int i = 0; i < n; i++) {
+            ProcessBuilder pb = new ProcessBuilder(commands.get(i));
             pb.redirectError(ProcessBuilder.Redirect.INHERIT);
-
-            // First process: stdin from terminal
             if (i == 0) pb.redirectInput(ProcessBuilder.Redirect.INHERIT);
-
-            // Last process: stdout → terminal
-            if (i == commands.size() - 1) pb.redirectOutput(ProcessBuilder.Redirect.INHERIT);
-
+            if (i == n - 1) pb.redirectOutput(ProcessBuilder.Redirect.INHERIT);
             builders.add(pb);
         }
-
-        // ✅ startPipeline connects stdout→stdin between each adjacent pair
         List<Process> processes = ProcessBuilder.startPipeline(builders);
+        for (Process p : processes) p.waitFor();
+    }
 
-        // Wait for all processes to complete
-        for (Process p : processes) {
-            p.waitFor();
+    // ✅ Run a builtin command (used in pipeline context)
+    private static void runBuiltin(List<String> cmd) {
+        String command = cmd.get(0);
+        List<String> args = cmd.size() > 1 ? cmd.subList(1, cmd.size()) : new ArrayList<>();
+        switch (command) {
+            case "echo": System.out.println(String.join(" ", args)); break;
+            case "type": if (!args.isEmpty()) handleType(args.get(0)); break;
+            case "pwd":  System.out.println(currentDir); break;
+            case "jobs": printJobs(); break;
+            case "cd":
+                if (!args.isEmpty()) {
+                    String target = args.get(0);
+                    if (target.equals("~")) {
+                        String home = System.getenv("HOME");
+                        if (home == null) home = System.getProperty("user.home");
+                        currentDir = home;
+                    } else {
+                        File dir = target.startsWith("/") ? new File(target) : new File(currentDir, target);
+                        try { if (dir.exists() && dir.isDirectory()) currentDir = dir.getCanonicalPath(); }
+                        catch (Exception ignored) {}
+                    }
+                }
+                break;
         }
+    }
+
+    private static boolean isBuiltinCommand(String cmd) {
+        for (String b : BUILTINS) { if (b.equals(cmd)) return true; }
+        return false;
     }
 
     private static void reapBeforePrompt() {
@@ -286,10 +335,8 @@ public class Main {
                 }
                 if (i < input.length()) i++;
             } else if (c == '|') {
-                // ✅ NEW: | is a special token separator (like space)
                 if (current.length() > 0) { tokens.add(current.toString()); current = new StringBuilder(); }
-                tokens.add("|");
-                i++;
+                tokens.add("|"); i++;
             } else if (c == ' ' || c == '\t') {
                 if (current.length() > 0) { tokens.add(current.toString()); current = new StringBuilder(); }
                 i++;
