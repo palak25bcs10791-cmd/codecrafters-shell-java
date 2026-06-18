@@ -92,7 +92,7 @@ public class Main {
     static byte[] runExternalRun(List<List<String>> tokensList, byte[] stdinBytes, boolean lastInPipeline)
             throws Exception {
         int m = tokensList.size();
-        Process[] procs = new Process[m];
+        List<ProcessBuilder> builders = new ArrayList<>();
 
         for (int k = 0; k < m; k++) {
             ProcessBuilder pb = new ProcessBuilder(tokensList.get(k));
@@ -101,24 +101,24 @@ public class Main {
 
             if (k == 0 && stdinBytes == null) {
                 pb.redirectInput(ProcessBuilder.Redirect.INHERIT);
-            } else {
+            } else if (k == 0) {
                 pb.redirectInput(ProcessBuilder.Redirect.PIPE);
             }
 
             if (k == m - 1 && lastInPipeline) {
                 pb.redirectOutput(ProcessBuilder.Redirect.INHERIT);
-            } else {
-                pb.redirectOutput(ProcessBuilder.Redirect.PIPE);
             }
 
-            procs[k] = pb.start();
+            builders.add(pb);
         }
+
+        List<Process> procs = ProcessBuilder.startPipeline(builders);
 
         List<Thread> threads = new ArrayList<>();
 
         if (stdinBytes != null) {
             final byte[] data = stdinBytes;
-            final OutputStream os = procs[0].getOutputStream();
+            final OutputStream os = procs.get(0).getOutputStream();
             Thread t = new Thread(() -> {
                 try (OutputStream out = os) { out.write(data); }
                 catch (IOException e) { /* broken pipe ok */ }
@@ -127,21 +127,9 @@ public class Main {
             threads.add(t);
         }
 
-        for (int k = 0; k < m - 1; k++) {
-            final InputStream src = procs[k].getInputStream();
-            final OutputStream dst = procs[k + 1].getOutputStream();
-            Thread t = new Thread(() -> {
-                try (InputStream in = src; OutputStream out = dst) {
-                    in.transferTo(out);
-                } catch (IOException e) { /* broken pipe ok */ }
-            });
-            t.start();
-            threads.add(t);
-        }
-
         byte[] result = null;
         if (!lastInPipeline) {
-            result = procs[m - 1].getInputStream().readAllBytes();
+            result = procs.get(m - 1).getInputStream().readAllBytes();
         }
 
         for (Process p : procs) p.waitFor();
