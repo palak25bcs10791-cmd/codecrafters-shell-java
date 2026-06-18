@@ -81,9 +81,7 @@ public class Main {
                 System.exit(code);
             }
 
-            boolean isBuiltin = isBuiltinCommand(command);
-
-            if (isBuiltin) {
+            if (isBuiltinCommand(command)) {
                 PrintStream savedOut = System.out, savedErr = System.err;
                 PrintStream newOut = null, newErr = null;
                 try {
@@ -95,7 +93,11 @@ public class Main {
                         newErr = new PrintStream(new FileOutputStream(stderrFile, stderrAppend));
                         System.setErr(newErr);
                     }
-                    runBuiltin(tokens.subList(0, 1 + cmdArgs.size())); // command + args
+                    // Build full command list: command + args (no redirects)
+                    List<String> builtinCmd = new ArrayList<>();
+                    builtinCmd.add(command);
+                    builtinCmd.addAll(cmdArgs);
+                    runBuiltin(builtinCmd);
                 } finally {
                     System.setOut(savedOut); System.setErr(savedErr);
                     if (newOut != null) { newOut.flush(); newOut.close(); }
@@ -133,9 +135,60 @@ public class Main {
         }
     }
 
-    // ✅ Execute a pipeline, handling both external and builtin commands
+    // Runs a builtin command — used in both main loop and pipeline context
+    private static void runBuiltin(List<String> cmd) {
+        String command = cmd.get(0);
+        List<String> args = cmd.size() > 1 ? cmd.subList(1, cmd.size()) : new ArrayList<>();
+
+        switch (command) {
+            case "echo":
+                System.out.println(String.join(" ", args));
+                break;
+
+            case "type":
+                if (!args.isEmpty()) handleType(args.get(0));
+                break;
+
+            case "pwd":
+                System.out.println(currentDir);
+                break;
+
+            case "jobs":
+                printJobs();
+                break;
+
+            case "cd":
+                String target = args.isEmpty() ? "~" : args.get(0);
+
+                if (target.equals("~") || target.isEmpty()) {
+                    String home = System.getenv("HOME");
+                    if (home == null) home = System.getProperty("user.home");
+                    currentDir = home;
+                } else {
+                    if (target.startsWith("~/")) {
+                        String home = System.getenv("HOME");
+                        if (home == null) home = System.getProperty("user.home");
+                        target = home + target.substring(1);
+                    }
+                    File dir = target.startsWith("/")
+                            ? new File(target)
+                            : new File(currentDir, target);
+                    try {
+                        if (dir.exists() && dir.isDirectory()) {
+                            currentDir = dir.getCanonicalPath();
+                        } else {
+                            // ✅ FIX: This was missing — print error for non-existent directory
+                            System.err.println("cd: " + args.get(0) + ": No such file or directory");
+                        }
+                    } catch (Exception e) {
+                        System.err.println("cd: " + args.get(0) + ": No such file or directory");
+                    }
+                }
+                break;
+        }
+    }
+
     private static void executePipeline(List<String> tokens) throws Exception {
-        // Split on | to get individual command segments
         List<List<String>> commands = new ArrayList<>();
         List<String> cur = new ArrayList<>();
         for (String tok : tokens) {
@@ -147,8 +200,6 @@ public class Main {
         if (commands.size() < 2) return;
 
         int n = commands.size();
-
-        // Determine which stages are builtins
         boolean[] builtin = new boolean[n];
         boolean anyBuiltin = false;
         for (int i = 0; i < n; i++) {
@@ -156,17 +207,14 @@ public class Main {
             if (builtin[i]) anyBuiltin = true;
         }
 
-        // All external → use startPipeline (fast path)
         if (!anyBuiltin) {
             runExternalPipeline(commands);
             return;
         }
 
-        // ✅ Handle 2-command pipelines with builtins
         if (n == 2) {
             if (builtin[0] && !builtin[1]) {
-                // Case: BUILTIN | external
-                // 1. Capture builtin output
+                // BUILTIN | external: capture builtin output, feed to external stdin
                 ByteArrayOutputStream baos = new ByteArrayOutputStream();
                 PrintStream savedOut = System.out;
                 System.setOut(new PrintStream(baos));
@@ -174,42 +222,35 @@ public class Main {
                 System.out.flush();
                 System.setOut(savedOut);
 
-                // 2. Feed captured output as stdin to external command
                 ProcessBuilder pb = new ProcessBuilder(commands.get(1));
                 pb.redirectOutput(ProcessBuilder.Redirect.INHERIT);
                 pb.redirectError(ProcessBuilder.Redirect.INHERIT);
-                // stdin is PIPE by default — we write to it
                 Process p = pb.start();
                 p.getOutputStream().write(baos.toByteArray());
                 p.getOutputStream().close();
                 p.waitFor();
 
             } else if (!builtin[0] && builtin[1]) {
-                // Case: external | BUILTIN
-                // Start external — drain its output (builtin doesn't read stdin)
+                // external | BUILTIN: drain external output, run builtin normally
                 ProcessBuilder pb = new ProcessBuilder(commands.get(0));
                 pb.redirectInput(ProcessBuilder.Redirect.INHERIT);
                 pb.redirectError(ProcessBuilder.Redirect.INHERIT);
-                // stdout goes to pipe; drainer thread reads and discards it
                 Process p = pb.start();
 
-                // ✅ Drain external's stdout so it doesn't block on full pipe buffer
                 Thread drainer = new Thread(() -> {
                     try {
                         byte[] buf = new byte[8192];
-                        while (p.getInputStream().read(buf) != -1) { /* discard */ }
+                        while (p.getInputStream().read(buf) != -1) {}
                     } catch (Exception ignored) {}
                 });
                 drainer.setDaemon(true);
                 drainer.start();
 
-                // Run builtin — its output goes to terminal
                 runBuiltin(commands.get(1));
-
                 p.waitFor();
 
             } else {
-                // Both builtins — capture first, run second (second ignores stdin typically)
+                // Both builtins
                 ByteArrayOutputStream baos = new ByteArrayOutputStream();
                 PrintStream savedOut = System.out;
                 System.setOut(new PrintStream(baos));
@@ -218,15 +259,12 @@ public class Main {
                 System.setOut(savedOut);
                 runBuiltin(commands.get(1));
             }
-            return;
+        } else {
+            // Multi-command — use external pipeline (handles all-external)
+            runExternalPipeline(commands);
         }
-
-        // Multi-command pipeline (stage 34) — handle mixed or all-external
-        // For now, run as external pipeline (works for all-external multi-pipelines)
-        runExternalPipeline(commands);
     }
 
-    // Run all-external pipeline using startPipeline
     private static void runExternalPipeline(List<List<String>> commands) throws Exception {
         int n = commands.size();
         List<ProcessBuilder> builders = new ArrayList<>();
@@ -239,32 +277,6 @@ public class Main {
         }
         List<Process> processes = ProcessBuilder.startPipeline(builders);
         for (Process p : processes) p.waitFor();
-    }
-
-    // ✅ Run a builtin command (used in pipeline context)
-    private static void runBuiltin(List<String> cmd) {
-        String command = cmd.get(0);
-        List<String> args = cmd.size() > 1 ? cmd.subList(1, cmd.size()) : new ArrayList<>();
-        switch (command) {
-            case "echo": System.out.println(String.join(" ", args)); break;
-            case "type": if (!args.isEmpty()) handleType(args.get(0)); break;
-            case "pwd":  System.out.println(currentDir); break;
-            case "jobs": printJobs(); break;
-            case "cd":
-                if (!args.isEmpty()) {
-                    String target = args.get(0);
-                    if (target.equals("~")) {
-                        String home = System.getenv("HOME");
-                        if (home == null) home = System.getProperty("user.home");
-                        currentDir = home;
-                    } else {
-                        File dir = target.startsWith("/") ? new File(target) : new File(currentDir, target);
-                        try { if (dir.exists() && dir.isDirectory()) currentDir = dir.getCanonicalPath(); }
-                        catch (Exception ignored) {}
-                    }
-                }
-                break;
-        }
     }
 
     private static boolean isBuiltinCommand(String cmd) {
