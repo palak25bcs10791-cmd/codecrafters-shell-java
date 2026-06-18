@@ -1,367 +1,267 @@
-import java.io.ByteArrayOutputStream;
-import java.io.File;
-import java.io.FileOutputStream;
-import java.io.PrintStream;
-import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Scanner;
-import java.util.Set;
-import java.util.concurrent.TimeUnit;
+import java.io.*;
+import java.nio.file.*;
+import java.util.*;
 
 public class Main {
 
-    private static final String[] BUILTINS = {"echo", "exit", "type", "pwd", "cd", "jobs"};
-    private static String currentDir = System.getProperty("user.dir");
-
-    static class Job {
-        int number; Process process; String command;
-        Job(int number, Process process, String command) {
-            this.number = number; this.process = process; this.command = command;
-        }
-    }
-
-    private static List<Job> jobList = new ArrayList<>();
-
-    private static int getNextJobNumber() {
-        Set<Integer> used = new HashSet<>();
-        for (Job job : jobList) used.add(job.number);
-        int num = 1;
-        while (used.contains(num)) num++;
-        return num;
-    }
+    static final Set<String> BUILTINS = Set.of("echo", "exit", "type", "pwd", "cd");
 
     public static void main(String[] args) throws Exception {
-        Scanner scanner = new Scanner(System.in);
+        BufferedReader reader = new BufferedReader(new InputStreamReader(System.in));
 
         while (true) {
-            reapBeforePrompt();
             System.out.print("$ ");
             System.out.flush();
 
-            if (!scanner.hasNextLine()) break;
-            String input = scanner.nextLine().trim();
-            if (input.isEmpty()) continue;
+            String line = reader.readLine();
+            if (line == null) break;
+            line = line.trim();
+            if (line.isEmpty()) continue;
 
-            List<String> tokens = parseInput(input);
+            // Check if line contains a pipe
+            if (line.contains("|")) {
+                executePipeline(line);
+            } else {
+                executeCommand(line, null, System.out);
+            }
+        }
+    }
+
+    // Split pipeline segments respecting quotes
+    static List<String> splitPipe(String line) {
+        List<String> segments = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        boolean inSingle = false, inDouble = false;
+
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (c == '\'' && !inDouble) { inSingle = !inSingle; current.append(c); }
+            else if (c == '"' && !inSingle) { inDouble = !inDouble; current.append(c); }
+            else if (c == '|' && !inSingle && !inDouble) {
+                segments.add(current.toString().trim());
+                current = new StringBuilder();
+            } else {
+                current.append(c);
+            }
+        }
+        segments.add(current.toString().trim());
+        return segments;
+    }
+
+    static void executePipeline(String line) throws Exception {
+        List<String> segments = splitPipe(line);
+        int n = segments.size();
+
+        // We build a chain: each segment's output feeds the next segment's input.
+        // We run all external processes first, embedding built-ins inline.
+
+        // Strategy:
+        // - Walk through segments.
+        // - For adjacent external commands, use ProcessBuilder pipes.
+        // - When a built-in appears, handle it by capturing/feeding streams manually.
+
+        // Simple approach: execute left-to-right, carrying a byte[] buffer as "current stdin"
+        // Start with null (inherit system stdin for first segment if it's a builtin,
+        // or use process for external).
+
+        byte[] currentInput = null; // null means read from real stdin
+
+        for (int i = 0; i < n; i++) {
+            String seg = segments.get(i);
+            boolean isLast = (i == n - 1);
+
+            List<String> tokens = tokenize(seg);
             if (tokens.isEmpty()) continue;
 
-            boolean runInBackground = false;
-            if (tokens.get(tokens.size() - 1).equals("&")) {
-                runInBackground = true;
-                tokens.remove(tokens.size() - 1);
-                if (tokens.isEmpty()) continue;
-            }
-
-            if (tokens.contains("|")) {
-                executePipeline(tokens);
-                continue;
-            }
-
-            String command = tokens.get(0);
-            List<String> cmdArgs = new ArrayList<>();
-            String stdoutFile = null, stderrFile = null;
-            boolean stdoutAppend = false, stderrAppend = false;
-
-            for (int i = 1; i < tokens.size(); i++) {
-                String tok = tokens.get(i);
-                if ((tok.equals(">") || tok.equals("1>")) && i + 1 < tokens.size()) {
-                    stdoutFile = tokens.get(++i); stdoutAppend = false;
-                } else if (tok.equals("2>") && i + 1 < tokens.size()) {
-                    stderrFile = tokens.get(++i); stderrAppend = false;
-                } else if ((tok.equals(">>") || tok.equals("1>>")) && i + 1 < tokens.size()) {
-                    stdoutFile = tokens.get(++i); stdoutAppend = true;
-                } else if (tok.equals("2>>") && i + 1 < tokens.size()) {
-                    stderrFile = tokens.get(++i); stderrAppend = true;
-                } else { cmdArgs.add(tok); }
-            }
-
-            if (command.equals("exit")) {
-                int code = cmdArgs.isEmpty() ? 0 : Integer.parseInt(cmdArgs.get(0));
-                System.exit(code);
-            }
-
-            boolean isBuiltin = isBuiltinCommand(command);
+            String cmd = tokens.get(0);
+            boolean isBuiltin = BUILTINS.contains(cmd);
 
             if (isBuiltin) {
-                PrintStream savedOut = System.out, savedErr = System.err;
-                PrintStream newOut = null, newErr = null;
-                try {
-                    if (stdoutFile != null) {
-                        newOut = new PrintStream(new FileOutputStream(stdoutFile, stdoutAppend));
-                        System.setOut(newOut);
-                    }
-                    if (stderrFile != null) {
-                        newErr = new PrintStream(new FileOutputStream(stderrFile, stderrAppend));
-                        System.setErr(newErr);
-                    }
-                    runBuiltin(tokens.subList(0, 1 + cmdArgs.size())); // command + args
-                } finally {
-                    System.setOut(savedOut); System.setErr(savedErr);
-                    if (newOut != null) { newOut.flush(); newOut.close(); }
-                    if (newErr != null) { newErr.flush(); newErr.close(); }
+                // Capture output into a buffer (unless it's the last segment)
+                if (isLast) {
+                    // Write directly to stdout
+                    PrintStream inputStream = currentInput == null ? null :
+                            new PrintStream(new ByteArrayOutputStream()); // won't be used
+                    InputStream inStream = currentInput == null ? System.in :
+                            new ByteArrayInputStream(currentInput);
+                    executeBuiltin(tokens, inStream, System.out);
+                } else {
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    PrintStream ps = new PrintStream(baos);
+                    InputStream inStream = currentInput == null ? System.in :
+                            new ByteArrayInputStream(currentInput);
+                    executeBuiltin(tokens, inStream, ps);
+                    ps.flush();
+                    currentInput = baos.toByteArray();
                 }
-                continue;
-            }
-
-            File executable = findInPath(command);
-            if (executable != null) {
-                List<String> cmdList = new ArrayList<>();
-                cmdList.add(command); cmdList.addAll(cmdArgs);
-                ProcessBuilder pb = new ProcessBuilder(cmdList);
-                if (stdoutFile != null) {
-                    File f = new File(stdoutFile);
-                    pb.redirectOutput(stdoutAppend ? ProcessBuilder.Redirect.appendTo(f) : ProcessBuilder.Redirect.to(f));
-                } else { pb.redirectOutput(ProcessBuilder.Redirect.INHERIT); }
-                if (stderrFile != null) {
-                    File f = new File(stderrFile);
-                    pb.redirectError(stderrAppend ? ProcessBuilder.Redirect.appendTo(f) : ProcessBuilder.Redirect.to(f));
-                } else { pb.redirectError(ProcessBuilder.Redirect.INHERIT); }
-                Process process = pb.start();
-                process.getOutputStream().close();
-                if (runInBackground) {
-                    int jobNum = getNextJobNumber();
-                    long pid = process.pid();
-                    String jobCmd = command + (cmdArgs.isEmpty() ? "" : " " + String.join(" ", cmdArgs));
-                    System.out.println("[" + jobNum + "] " + pid);
-                    jobList.add(new Job(jobNum, process, jobCmd));
-                } else { process.waitFor(); }
-                continue;
-            }
-
-            System.err.println(command + ": command not found");
-        }
-    }
-
-    // ✅ Execute a pipeline, handling both external and builtin commands
-    private static void executePipeline(List<String> tokens) throws Exception {
-        // Split on | to get individual command segments
-        List<List<String>> commands = new ArrayList<>();
-        List<String> cur = new ArrayList<>();
-        for (String tok : tokens) {
-            if (tok.equals("|")) {
-                if (!cur.isEmpty()) { commands.add(new ArrayList<>(cur)); cur.clear(); }
-            } else { cur.add(tok); }
-        }
-        if (!cur.isEmpty()) commands.add(cur);
-        if (commands.size() < 2) return;
-
-        int n = commands.size();
-
-        // Determine which stages are builtins
-        boolean[] builtin = new boolean[n];
-        boolean anyBuiltin = false;
-        for (int i = 0; i < n; i++) {
-            builtin[i] = isBuiltinCommand(commands.get(i).get(0));
-            if (builtin[i]) anyBuiltin = true;
-        }
-
-        // All external → use startPipeline (fast path)
-        if (!anyBuiltin) {
-            runExternalPipeline(commands);
-            return;
-        }
-
-        // ✅ Handle 2-command pipelines with builtins
-        if (n == 2) {
-            if (builtin[0] && !builtin[1]) {
-                // Case: BUILTIN | external
-                // 1. Capture builtin output
-                ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                PrintStream savedOut = System.out;
-                System.setOut(new PrintStream(baos));
-                runBuiltin(commands.get(0));
-                System.out.flush();
-                System.setOut(savedOut);
-
-                // 2. Feed captured output as stdin to external command
-                ProcessBuilder pb = new ProcessBuilder(commands.get(1));
-                pb.redirectOutput(ProcessBuilder.Redirect.INHERIT);
-                pb.redirectError(ProcessBuilder.Redirect.INHERIT);
-                // stdin is PIPE by default — we write to it
-                Process p = pb.start();
-                p.getOutputStream().write(baos.toByteArray());
-                p.getOutputStream().close();
-                p.waitFor();
-
-            } else if (!builtin[0] && builtin[1]) {
-                // Case: external | BUILTIN
-                // Start external — drain its output (builtin doesn't read stdin)
-                ProcessBuilder pb = new ProcessBuilder(commands.get(0));
-                pb.redirectInput(ProcessBuilder.Redirect.INHERIT);
-                pb.redirectError(ProcessBuilder.Redirect.INHERIT);
-                // stdout goes to pipe; drainer thread reads and discards it
-                Process p = pb.start();
-
-                // ✅ Drain external's stdout so it doesn't block on full pipe buffer
-                Thread drainer = new Thread(() -> {
-                    try {
-                        byte[] buf = new byte[8192];
-                        while (p.getInputStream().read(buf) != -1) { /* discard */ }
-                    } catch (Exception ignored) {}
-                });
-                drainer.setDaemon(true);
-                drainer.start();
-
-                // Run builtin — its output goes to terminal
-                runBuiltin(commands.get(1));
-
-                p.waitFor();
-
             } else {
-                // Both builtins — capture first, run second (second ignores stdin typically)
-                ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                PrintStream savedOut = System.out;
-                System.setOut(new PrintStream(baos));
-                runBuiltin(commands.get(0));
-                System.out.flush();
-                System.setOut(savedOut);
-                runBuiltin(commands.get(1));
+                // External command
+                ProcessBuilder pb = new ProcessBuilder(tokens);
+                pb.environment().putAll(System.getenv());
+                pb.redirectErrorStream(false);
+
+                if (currentInput != null) {
+                    pb.redirectInput(ProcessBuilder.Redirect.PIPE);
+                } else {
+                    pb.redirectInput(ProcessBuilder.Redirect.INHERIT);
+                }
+
+                if (isLast) {
+                    pb.redirectOutput(ProcessBuilder.Redirect.INHERIT);
+                    pb.redirectError(ProcessBuilder.Redirect.INHERIT);
+                } else {
+                    pb.redirectOutput(ProcessBuilder.Redirect.PIPE);
+                    pb.redirectError(ProcessBuilder.Redirect.INHERIT);
+                }
+
+                Process process = pb.start();
+
+                // Feed stdin if we have buffered input
+                if (currentInput != null) {
+                    final byte[] inputCopy = currentInput;
+                    Thread writer = new Thread(() -> {
+                        try (OutputStream os = process.getOutputStream()) {
+                            os.write(inputCopy);
+                        } catch (IOException e) { /* ignore broken pipe */ }
+                    });
+                    writer.start();
+                }
+
+                if (isLast) {
+                    process.waitFor();
+                    currentInput = null;
+                } else {
+                    // Read output into buffer
+                    byte[] output = process.getInputStream().readAllBytes();
+                    process.waitFor();
+                    currentInput = output;
+                }
             }
+        }
+    }
+
+    static void executeBuiltin(List<String> tokens, InputStream stdin, PrintStream stdout) throws Exception {
+        String cmd = tokens.get(0);
+        switch (cmd) {
+            case "echo" -> {
+                StringBuilder sb = new StringBuilder();
+                for (int i = 1; i < tokens.size(); i++) {
+                    if (i > 1) sb.append(' ');
+                    sb.append(tokens.get(i));
+                }
+                stdout.println(sb);
+            }
+            case "type" -> {
+                if (tokens.size() < 2) {
+                    stdout.println("type: missing argument");
+                    return;
+                }
+                String target = tokens.get(1);
+                if (BUILTINS.contains(target)) {
+                    stdout.println(target + " is a shell builtin");
+                } else {
+                    String found = findInPath(target);
+                    if (found != null) {
+                        stdout.println(target + " is " + found);
+                    } else {
+                        stdout.println(target + ": not found");
+                    }
+                }
+            }
+            case "pwd" -> stdout.println(System.getProperty("user.dir"));
+            case "cd" -> {
+                String dir = tokens.size() > 1 ? tokens.get(1) : System.getenv("HOME");
+                if (dir == null) dir = "/";
+                File f = new File(dir.startsWith("/") ? dir : System.getProperty("user.dir") + "/" + dir);
+                if (f.exists() && f.isDirectory()) {
+                    System.setProperty("user.dir", f.getCanonicalPath());
+                } else {
+                    System.err.println("cd: " + dir + ": No such file or directory");
+                }
+            }
+            case "exit" -> {
+                int code = tokens.size() > 1 ? Integer.parseInt(tokens.get(1)) : 0;
+                System.exit(code);
+            }
+        }
+    }
+
+    static void executeCommand(String line, InputStream stdin, PrintStream stdout) throws Exception {
+        List<String> tokens = tokenize(line);
+        if (tokens.isEmpty()) return;
+
+        String cmd = tokens.get(0);
+
+        if (BUILTINS.contains(cmd)) {
+            executeBuiltin(tokens, stdin == null ? System.in : stdin, stdout);
             return;
         }
 
-        // Multi-command pipeline (stage 34) — handle mixed or all-external
-        // For now, run as external pipeline (works for all-external multi-pipelines)
-        runExternalPipeline(commands);
+        // External command
+        ProcessBuilder pb = new ProcessBuilder(tokens);
+        pb.environment().putAll(System.getenv());
+        pb.redirectErrorStream(false);
+        pb.inheritIO();
+
+        Process process = pb.start();
+        process.waitFor();
     }
 
-    // Run all-external pipeline using startPipeline
-    private static void runExternalPipeline(List<List<String>> commands) throws Exception {
-        int n = commands.size();
-        List<ProcessBuilder> builders = new ArrayList<>();
-        for (int i = 0; i < n; i++) {
-            ProcessBuilder pb = new ProcessBuilder(commands.get(i));
-            pb.redirectError(ProcessBuilder.Redirect.INHERIT);
-            if (i == 0) pb.redirectInput(ProcessBuilder.Redirect.INHERIT);
-            if (i == n - 1) pb.redirectOutput(ProcessBuilder.Redirect.INHERIT);
-            builders.add(pb);
-        }
-        List<Process> processes = ProcessBuilder.startPipeline(builders);
-        for (Process p : processes) p.waitFor();
-    }
-
-    // ✅ Run a builtin command (used in pipeline context)
-    private static void runBuiltin(List<String> cmd) {
-        String command = cmd.get(0);
-        List<String> args = cmd.size() > 1 ? cmd.subList(1, cmd.size()) : new ArrayList<>();
-        switch (command) {
-            case "echo": System.out.println(String.join(" ", args)); break;
-            case "type": if (!args.isEmpty()) handleType(args.get(0)); break;
-            case "pwd":  System.out.println(currentDir); break;
-            case "jobs": printJobs(); break;
-            case "cd":
-                if (!args.isEmpty()) {
-                    String target = args.get(0);
-                    if (target.equals("~")) {
-                        String home = System.getenv("HOME");
-                        if (home == null) home = System.getProperty("user.home");
-                        currentDir = home;
-                    } else {
-                        File dir = target.startsWith("/") ? new File(target) : new File(currentDir, target);
-                        try { if (dir.exists() && dir.isDirectory()) currentDir = dir.getCanonicalPath(); }
-                        catch (Exception ignored) {}
-                    }
-                }
-                break;
-        }
-    }
-
-    private static boolean isBuiltinCommand(String cmd) {
-        for (String b : BUILTINS) { if (b.equals(cmd)) return true; }
-        return false;
-    }
-
-    private static void reapBeforePrompt() {
-        int size = jobList.size();
-        List<Job> toRemove = new ArrayList<>();
-        for (int i = 0; i < size; i++) {
-            Job job = jobList.get(i);
-            if (job.process.isAlive()) {
-                try { job.process.waitFor(50, TimeUnit.MILLISECONDS); }
-                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-            }
-            if (!job.process.isAlive()) {
-                String marker = (i == size - 1) ? "+" : (i == size - 2) ? "-" : " ";
-                System.out.println("[" + job.number + "]" + marker + "  Done" + " ".repeat(17) + job.command);
-                toRemove.add(job);
-            }
-        }
-        jobList.removeAll(toRemove);
-    }
-
-    private static void printJobs() {
-        int size = jobList.size();
-        List<Job> toRemove = new ArrayList<>();
-        for (int i = 0; i < size; i++) {
-            Job job = jobList.get(i);
-            if (job.process.isAlive()) {
-                try { job.process.waitFor(50, TimeUnit.MILLISECONDS); }
-                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-            }
-            String marker = (i == size - 1) ? "+" : (i == size - 2) ? "-" : " ";
-            boolean alive = job.process.isAlive();
-            String line = "[" + job.number + "]" + marker + "  "
-                    + (alive ? "Running" : "Done") + " ".repeat(17) + job.command;
-            if (alive) line += " &";
-            System.out.println(line);
-            if (!alive) toRemove.add(job);
-        }
-        jobList.removeAll(toRemove);
-    }
-
-    private static List<String> parseInput(String input) {
-        List<String> tokens = new ArrayList<>();
-        StringBuilder current = new StringBuilder();
-        int i = 0;
-        while (i < input.length()) {
-            char c = input.charAt(i);
-            if (c == '\\') {
-                i++;
-                if (i < input.length()) { current.append(input.charAt(i)); i++; }
-            } else if (c == '\'') {
-                i++;
-                while (i < input.length() && input.charAt(i) != '\'') current.append(input.charAt(i++));
-                if (i < input.length()) i++;
-            } else if (c == '"') {
-                i++;
-                while (i < input.length() && input.charAt(i) != '"') {
-                    if (input.charAt(i) == '\\' && i + 1 < input.length()) {
-                        char next = input.charAt(i + 1);
-                        if (next == '"' || next == '\\' || next == '$' || next == '`') {
-                            current.append(next); i += 2;
-                        } else { current.append('\\'); i++; }
-                    } else { current.append(input.charAt(i++)); }
-                }
-                if (i < input.length()) i++;
-            } else if (c == '|') {
-                if (current.length() > 0) { tokens.add(current.toString()); current = new StringBuilder(); }
-                tokens.add("|"); i++;
-            } else if (c == ' ' || c == '\t') {
-                if (current.length() > 0) { tokens.add(current.toString()); current = new StringBuilder(); }
-                i++;
-            } else { current.append(c); i++; }
-        }
-        if (current.length() > 0) tokens.add(current.toString());
-        return tokens;
-    }
-
-    private static void handleType(String cmd) {
-        for (String b : BUILTINS) {
-            if (b.equals(cmd)) { System.out.println(cmd + " is a shell builtin"); return; }
-        }
-        File file = findInPath(cmd);
-        if (file != null) { System.out.println(cmd + " is " + file.getAbsolutePath()); return; }
-        System.out.println(cmd + ": not found");
-    }
-
-    private static File findInPath(String command) {
+    static String findInPath(String cmd) {
         String pathEnv = System.getenv("PATH");
         if (pathEnv == null) return null;
         for (String dir : pathEnv.split(":")) {
-            File file = new File(dir, command);
-            if (file.exists() && file.canExecute()) return file;
+            File f = new File(dir, cmd);
+            if (f.exists() && f.canExecute()) return f.getAbsolutePath();
         }
         return null;
+    }
+
+    // Tokenizer: handles single/double quotes and backslash escapes
+    static List<String> tokenize(String input) {
+        List<String> tokens = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        boolean inSingle = false, inDouble = false;
+        int i = 0;
+
+        while (i < input.length()) {
+            char c = input.charAt(i);
+
+            if (inSingle) {
+                if (c == '\'') inSingle = false;
+                else current.append(c);
+            } else if (inDouble) {
+                if (c == '"') inDouble = false;
+                else if (c == '\\' && i + 1 < input.length()) {
+                    char next = input.charAt(i + 1);
+                    if (next == '"' || next == '\\' || next == '$' || next == '`' || next == '\n') {
+                        current.append(next);
+                        i++;
+                    } else {
+                        current.append(c);
+                    }
+                } else {
+                    current.append(c);
+                }
+            } else {
+                if (c == '\'') { inSingle = true; }
+                else if (c == '"') { inDouble = true; }
+                else if (c == '\\' && i + 1 < input.length()) {
+                    current.append(input.charAt(i + 1));
+                    i++;
+                } else if (c == ' ' || c == '\t') {
+                    if (current.length() > 0) {
+                        tokens.add(current.toString());
+                        current = new StringBuilder();
+                    }
+                } else {
+                    current.append(c);
+                }
+            }
+            i++;
+        }
+
+        if (current.length() > 0) tokens.add(current.toString());
+        return tokens;
     }
 }
